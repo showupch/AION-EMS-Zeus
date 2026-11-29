@@ -8,7 +8,7 @@ permission is granted; otherwise it remains completely passive.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import math
 from typing import Any

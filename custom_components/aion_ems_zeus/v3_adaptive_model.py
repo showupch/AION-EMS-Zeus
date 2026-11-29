@@ -1,5 +1,5 @@
 """Pure read-only adapter for V3 Lab day exports; no HA registration or writes."""
-import math, statistics
+import math
 from datetime import datetime, date, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 

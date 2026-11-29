@@ -1,7 +1,6 @@
 """Independent experimental observer; never supplies production forecasts."""
 import logging
 import math
-import statistics
 from datetime import datetime, timedelta, timezone, date
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.helpers.storage import Store

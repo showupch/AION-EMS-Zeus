@@ -41,6 +41,7 @@ class RegistryEngine:
         self.event_bus = event_bus
         self.store = Store(hass, 2, REGISTRY_STORAGE_KEY)
         self._save_lock = asyncio.Lock()
+        self._last_saved_tariffs: dict[str, Any] | None = None
         # Finance tariff resilience: keep the canonical tariff configuration in
         # a dedicated HA Store as a recovery copy. Integration upgrades replace
         # code files, never this HA storage. The registry remains authoritative;
@@ -49,8 +50,8 @@ class RegistryEngine:
         self.data: dict[str, Any] = {
             "schema_version": 4,
             "devices": [],
-            "rooms": DEFAULT_ROOMS,
-            "groups": DEFAULT_GROUPS,
+            "rooms": copy.deepcopy(DEFAULT_ROOMS),
+            "groups": copy.deepcopy(DEFAULT_GROUPS),
             "backups": [],
             "audit": [],
             "entity_mappings": {},
@@ -67,8 +68,8 @@ class RegistryEngine:
             # Preserve older data but ensure required keys exist
             self.data.update(stored)
             self.data.setdefault("devices", [])
-            self.data.setdefault("rooms", DEFAULT_ROOMS)
-            self.data.setdefault("groups", DEFAULT_GROUPS)
+            self.data.setdefault("rooms", copy.deepcopy(DEFAULT_ROOMS))
+            self.data.setdefault("groups", copy.deepcopy(DEFAULT_GROUPS))
             self.data.setdefault("backups", [])
             self.data.setdefault("audit", [])
             self.data["audit"] = list(self.data.get("audit", []))[-MAX_AUDIT_ENTRIES:]
@@ -191,8 +192,9 @@ class RegistryEngine:
             snapshot = copy.deepcopy(self.data)
             await self.store.async_save(snapshot)
             tariffs = snapshot.get("sources", {}).get("tariffs")
-            if isinstance(tariffs, dict):
-                await self.tariff_store.async_save(dict(tariffs))
+            if isinstance(tariffs, dict) and tariffs != self._last_saved_tariffs:
+                await self.tariff_store.async_save(copy.deepcopy(tariffs))
+                self._last_saved_tariffs = copy.deepcopy(tariffs)
 
     def build_device(
         self,

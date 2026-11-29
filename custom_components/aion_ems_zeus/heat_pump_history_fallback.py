@@ -5,7 +5,7 @@ missing history, unknown states, or long gaps between observations.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from math import isfinite
 
 MAX_GAP = timedelta(minutes=20)

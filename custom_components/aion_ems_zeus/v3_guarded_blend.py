@@ -1,8 +1,5 @@
 """Experimental conservative forecast blend; never used for control."""
-import math
-
-def valid(x):
-    return type(x) in (int,float) and math.isfinite(x) and x >= 0
+from .v3_forecast_evidence import valid
 
 def blend(a,b,v2,diffuse):
     if not valid(a) or not valid(b):

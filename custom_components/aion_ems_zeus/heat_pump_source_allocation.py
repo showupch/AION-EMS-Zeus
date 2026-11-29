@@ -5,7 +5,6 @@ Never claims direct appliance source metering or PV origin of battery discharge.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from math import isfinite
 
 

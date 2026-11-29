@@ -4,7 +4,7 @@ No forecast, calibration or control writes. Do not interpret sparse samples as
 hourly averages. Recorder state timestamps represent stepwise-held values.
 """
 from __future__ import annotations
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from math import isfinite
 from bisect import bisect_left, bisect_right
 from functools import partial
@@ -134,7 +134,7 @@ def _prepare_readings(states, expected_unit, *, max_value=None, fallback_unit=No
 
 
 def _indexed_hourly_results(pv_states, irradiance_states, start, end, *,
-                            pv_unit=None, irradiance_unit=None):
+                            pv_unit=None, irradiance_unit=None, max_gap_seconds=900, min_coverage=0.8):
     pv, pv_times = _prepare_readings(pv_states, 'W', fallback_unit=pv_unit)
     rad, rad_times = _prepare_readings(irradiance_states, 'W/m²', max_value=1500,
                                       fallback_unit=irradiance_unit)
@@ -143,8 +143,8 @@ def _indexed_hourly_results(pv_states, irradiance_states, start, end, *,
     pairs, diagnostics = [], []
     while cursor + timedelta(hours=1) <= finish:
         stop = cursor + timedelta(hours=1)
-        p = _hourly_from_prepared(pv, pv_times, cursor, stop)
-        r = _hourly_from_prepared(rad, rad_times, cursor, stop)
+        p = _hourly_from_prepared(pv, pv_times, cursor, stop, max_gap_seconds=max_gap_seconds, min_coverage=min_coverage)
+        r = _hourly_from_prepared(rad, rad_times, cursor, stop, max_gap_seconds=max_gap_seconds, min_coverage=min_coverage)
         paired = p['mean'] is not None and r['mean'] is not None
         diagnostics.append({'hour_utc': cursor.isoformat(), 'pv_status': p['status'],
                             'pv_coverage': p['coverage'], 'irradiance_status': r['status'],
@@ -161,14 +161,9 @@ def _indexed_hourly_results(pv_states, irradiance_states, start, end, *,
 
 def pair_hourly_history(pv_states, irradiance_states, start, end, *,
                         max_gap_seconds=900, min_coverage=0.8, pv_unit=None, irradiance_unit=None):
-    # Keep the public API and custom thresholds unchanged.
-    if max_gap_seconds != 900 or min_coverage != 0.8:
-        return _legacy_pair_hourly_history(pv_states, irradiance_states, start, end,
-                                           max_gap_seconds=max_gap_seconds,
-                                           min_coverage=min_coverage, pv_unit=pv_unit,
-                                           irradiance_unit=irradiance_unit)
     return _indexed_hourly_results(pv_states, irradiance_states, start, end,
-                                   pv_unit=pv_unit, irradiance_unit=irradiance_unit)[0]
+                                   pv_unit=pv_unit, irradiance_unit=irradiance_unit,
+                                   max_gap_seconds=max_gap_seconds, min_coverage=min_coverage)[0]
 
 
 def _legacy_pair_hourly_history(pv_states, irradiance_states, start, end, *,

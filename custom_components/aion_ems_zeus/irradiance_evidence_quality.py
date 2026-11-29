@@ -1,6 +1,6 @@
 """Quality report for forward-only irradiance/PV snapshots; no forecasting."""
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime
 from math import isfinite
 
 

@@ -4,7 +4,6 @@ No credentials, configuration contents, or file hashes leave Home Assistant.
 """
 from __future__ import annotations
 import json
-import os
 import stat
 from datetime import datetime, timezone
 from pathlib import Path

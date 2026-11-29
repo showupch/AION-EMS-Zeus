@@ -13,6 +13,7 @@ class HeatPumpRecorderReader:
         self.max_hours = max_hours
         self._cache = {}
         self._locks = {}
+        self._lock_users = {}
 
     async def get(self, device, start, end, *, allow_partial_year=False):
         device = device if isinstance(device, dict) else {}
@@ -30,6 +31,7 @@ class HeatPumpRecorderReader:
             return {'status':'window_too_large','value':None,'reason':'Period exceeds configured maximum'}
         key = (electrical, thermal, start_utc, end_utc, bool(allow_partial_year))
         lock = self._locks.setdefault(key, asyncio.Lock())
+        self._lock_users[key] = self._lock_users.get(key, 0) + 1
         try:
             async with lock:
                 cached = self._cache.get(key)
@@ -75,5 +77,7 @@ class HeatPumpRecorderReader:
                         self._cache = {key:self._cache[key]}
                 return dict(result,cache='miss')
         finally:
-            if not lock.locked() and self._locks.get(key) is lock:
-                self._locks.pop(key,None)
+            self._lock_users[key] -= 1
+            if self._lock_users[key] == 0:
+                self._lock_users.pop(key, None)
+                self._locks.pop(key, None)
