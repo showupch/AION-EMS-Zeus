@@ -356,6 +356,74 @@ class WeatherHistoryEngine:
     def _correlation(days: list[dict[str, Any]], x_key: str, y_key: str) -> float | None:
         return WeatherHistoryEngine._correlation_evidence(days, x_key, y_key).get("value")
 
+    def _extra_weather_sources(self):
+        sources = self.core.registry.data.get("sources") or {}
+        result = []
+        secondary = sources.get("weather_secondary") or {}
+        entity = secondary.get("entity_id") if secondary.get("enabled") else None
+        if entity:
+            state = self.hass.states.get(entity)
+            attrs = state.attributes if state else {}
+            valid = state is not None and state.state not in ("unknown", "unavailable")
+            fields = {key: {"value": self._num(attrs.get(key)) if valid else None,
+                            "unit": attrs.get(key + "_unit") or unit}
+                      for key, unit in (("temperature", ""), ("humidity", "%"),
+                                        ("cloud_coverage", "%"), ("wind_speed", ""),
+                                        ("pressure", ""))}
+            result.append({"role": "secondary", "identity": entity,
+                           "name": attrs.get("friendly_name") or entity, "fields": fields})
+        station = sources.get("local_weather_station") or {}
+        mappings = {k: v for k, v in (station.get("entities") or {}).items() if v} if station.get("enabled") else {}
+        if mappings:
+            fields = {}
+            for key, entity in mappings.items():
+                state = self.hass.states.get(entity)
+                fields[key] = {"value": self._num(state.state) if state else None,
+                               "unit": state.attributes.get("unit_of_measurement", "") if state else ""}
+            result.append({"role": "local", "identity": repr(sorted(mappings.items())),
+                           "name": station.get("name") or "Local Weather Station", "fields": fields})
+        return result
+
+    def _capture_extra_weather(self, day):
+        store = self.data.setdefault("extra_weather_days", {})
+        for source in self._extra_weather_sources():
+            record = store.setdefault(day, {}).setdefault(source["role"], {})
+            if record.get("identity") != source["identity"]:
+                record.clear()
+                record["identity"] = source["identity"]
+            for key, field in source["fields"].items():
+                value = field["value"]
+                if value is None or not __import__("math").isfinite(value):
+                    continue
+                row = record.setdefault(key, {})
+                if row.get("unit") != field["unit"]:
+                    row.clear()
+                row["unit"] = field["unit"]
+                row["sum"] = row.get("sum", 0) + value
+                row["count"] = row.get("count", 0) + 1
+        for old in sorted(store)[:-RETENTION_DAYS]:
+            store.pop(old, None)
+
+    def _extra_weather_summary(self):
+        today = self._local_day()
+        from datetime import date, timedelta
+        store = self.data.get("extra_weather_days", {})
+        result = self._extra_weather_sources()
+        for source in result:
+            source["periods"] = {}
+            for period, length in (("today", 1), ("seven_days", 7), ("month", 31), ("year", 365)):
+                start = (date.fromisoformat(today) - timedelta(days=length-1)).isoformat()
+                records = [rows.get(source["role"], {}) for day, rows in store.items() if start <= day <= today]
+                records = [r for r in records if r.get("identity") == source["identity"]]
+                fields = {}
+                for key, field in source["fields"].items():
+                    rows = [r[key] for r in records if key in r and r[key].get("unit") == field["unit"] and r[key].get("count")]
+                    fields[key] = {"value": sum(r["sum"]/r["count"] for r in rows)/len(rows) if rows else None,
+                                   "unit": field["unit"], "days": len(rows)}
+                source["periods"][period] = fields
+            source.pop("identity", None)
+        return result
+
     async def async_capture_today(self) -> None:
         await self.async_refresh_authoritative_energy()
         if hasattr(self.core.weather, "async_refresh_forecast"):
@@ -391,7 +459,9 @@ class WeatherHistoryEngine:
                 "status": "skipped",
                 "reason": "local_irradiance_or_pv_mapping_unavailable",
             }
+        self._capture_extra_weather(day)
         if not weather.get("available"):
+            await self.store.async_save(self.data)
             self.refresh(); return
         days_store = self.data.setdefault("days", {})
         # Finalize every older local-calendar record before opening/updating the
@@ -717,6 +787,7 @@ class WeatherHistoryEngine:
         latest = days[-1] if days else None
         calendar = self._calendar_intelligence(completed_days)
         self.last = {
+            "extra_weather_sources": self._extra_weather_summary(),
             "status": "Ready" if days else "Collecting",
             "day_count": len(days), "completed_day_count": len(completed_days), "retention_days": RETENTION_DAYS,
             "recent_days": days[-31:], "best_solar_day": best, "worst_solar_day": worst,
