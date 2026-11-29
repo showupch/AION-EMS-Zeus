@@ -453,6 +453,37 @@ def _weather_context_attributes(core) -> dict[str, Any]:
     16 KiB state-attribute limit.
     """
     data = dict(core.weather.summary() or {})
+    # Compact display-only summary of the existing provider forecast.
+    from homeassistant.util import dt as dt_util
+    from collections import Counter
+    days = {}
+    today = dt_util.now().date()
+    for row in data.get("forecast") or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(row.get("datetime") or row.get("time") or "").replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                continue
+            day = dt_util.as_local(stamp).date()
+            if not 0 <= (day - today).days < 7:
+                continue
+        except (ValueError, TypeError, OverflowError):
+            continue
+        bucket = days.setdefault(day, {"conditions": [], "high": [], "low": []})
+        if isinstance(row.get("condition"), str):
+            bucket["conditions"].append(row["condition"])
+        for key, target in (("temperature", "high"), ("templow", "low")):
+            try:
+                value = float(row[key])
+                if -150 < value < 200:
+                    bucket[target].append(value)
+            except (KeyError, ValueError, TypeError):
+                pass
+    display_forecast = []
+    for day, bucket in sorted(days.items()):
+        display_forecast.append({"date": day.isoformat(), "condition": Counter(bucket["conditions"]).most_common(1)[0][0] if bucket["conditions"] else None,
+                                 "temperature": max(bucket["high"], default=None)})
     candidates = []
     for item in list(data.get("candidates") or [])[:12]:
         if not isinstance(item, dict):
@@ -494,6 +525,7 @@ def _weather_context_attributes(core) -> dict[str, Any]:
         "candidates": candidates,
         "recorder_safe": True,
         "forecast_storage": "internal_only",
+        "display_forecast": display_forecast,
     }
 
 
@@ -2029,6 +2061,10 @@ else "legacy")}, "data_epoch": c.settings_api.summary().get("data_epoch"), "reco
     # Isolated V3 forecast observer; never changes Forecast V2 or control.
     from .v3_shadow_sensor import V3ShadowSensor
     sensors.append(V3ShadowSensor(coordinator, core))
+    from .v3_adaptive_shadow_sensor import V3AdaptiveShadowSensor
+    sensors.append(V3AdaptiveShadowSensor(core, entry.entry_id))
+    from .v3_intelligent_shadow_sensor import V3IntelligentShadowSensor
+    sensors.append(V3IntelligentShadowSensor(core, entry.entry_id))
     async_add_entities(sensors)
 
 

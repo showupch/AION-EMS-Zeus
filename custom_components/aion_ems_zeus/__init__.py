@@ -1845,6 +1845,8 @@ async def _websocket_forecast_v3_day_data(hass, connection, msg):
     if data is None:
         connection.send_error(msg["id"], "no_data", "No V3 day data is available for this date")
         return
+    from .v3_physical_weather import enrich
+    await enrich(hass, core, data)
     connection.send_result(msg["id"], data)
 
 

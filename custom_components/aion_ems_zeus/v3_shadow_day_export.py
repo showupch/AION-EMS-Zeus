@@ -45,7 +45,7 @@ def day_bounds(day, zone):
 
 MODEL_REVISION = "v3-isotropic-hourly-1"
 # The supplied v16.0.675 archive used the same hourly model.
-KNOWN_RELEASES = ("16.0.675", "16.0.676", VERSION)
+KNOWN_RELEASES = ("16.0.675", "16.0.676", "16.0.682", "16.0.685", VERSION)
 RADIATION_FIELDS = ("ghi_wh_m2", "dni_wh_m2", "dhi_wh_m2")
 
 
