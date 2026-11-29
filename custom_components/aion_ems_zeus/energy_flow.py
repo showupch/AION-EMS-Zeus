@@ -230,7 +230,7 @@ class EnergyFlowEngine:
             grid_evidence_missing = sorted(set(grid_evidence_missing) | {"grid_power"})
         registered_devices, device_totals = self._registry_device_values()
         battery_options = mapping.get("mapping_options", {})
-        battery_mode = battery_options.get("battery_mode", "separate" if (self._value(mapped, "battery_charge_power") is not None or self._value(mapped, "battery_discharge_power") is not None) else "bidirectional")
+        battery_mode = battery_options.get("battery_mode", "separate" if configured_fields.intersection({"battery_charge_power", "battery_discharge_power"}) else "bidirectional")
         # Preserve legacy behavior only for installations that already have a
         # bidirectional mapping but no saved sign option. New/edited mappings can
         # explicitly choose unsigned_magnitude, which must never be interpreted
@@ -240,12 +240,6 @@ class EnergyFlowEngine:
         mapped_battery_power = self._value(mapped, "battery_power")
         mapped_battery_charge = self._value(mapped, "battery_charge_power")
         mapped_battery_discharge = self._value(mapped, "battery_discharge_power")
-        # v15.0.6: when dedicated charge/discharge channels are mapped, use those
-        # positive-magnitude channels as the canonical battery direction evidence.
-        # This also covers installations that still have a combined battery sensor
-        # mapped from an earlier configuration.
-        if mapped_battery_charge is not None or mapped_battery_discharge is not None:
-            battery_mode = "separate"
         battery_dc_current = self._value(mapped, "battery_dc_current")
         battery_dc_voltage = self._value(mapped, "battery_dc_voltage")
         devices_cfg = (self.registry.data.get("devices", []) if self.registry else [])
@@ -316,7 +310,7 @@ class EnergyFlowEngine:
 
         battery_evidence_missing = sorted(
             field for field, value in (("battery_charge_power", mapped_battery_charge), ("battery_discharge_power", mapped_battery_discharge))
-            if value is None and field in configured_fields
+            if battery_mode == "separate" and value is None and field in configured_fields
         )
         if battery_mode == "bidirectional" and "battery_power" in configured_fields and mapped_battery_power is None:
             battery_evidence_missing = sorted(set(battery_evidence_missing) | {"battery_power"})

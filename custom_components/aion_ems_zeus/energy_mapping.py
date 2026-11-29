@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from time import monotonic
+from math import isfinite
 from typing import Any
 
 AION_OUTPUT_PREFIXES = ("sensor.aion_ems_zeus_", "binary_sensor.aion_ems_zeus_", "switch.aion_ems_zeus_")
@@ -74,7 +75,9 @@ class EnergyMappingEngine:
         return dict((self.registry.data if self.registry else {}).get("mapping_options", {}))
 
     def _numeric(self, value):
-        try: return float(value)
+        try:
+            number = float(value)
+            return number if isfinite(number) else None
         except (TypeError, ValueError): return None
 
     def validate(self, field: str, entity_id: str) -> dict[str, Any]:
@@ -86,7 +89,7 @@ class EnergyMappingEngine:
         if state is None: issues.append({"severity":"error","code":"ENTITY_NOT_FOUND","message":"Entity does not exist in Home Assistant."})
         attrs=state.attributes if state else {}
         available=bool(state and str(state.state).lower() not in UNAVAILABLE)
-        if state and not available: issues.append({"severity":"error","code":"ENTITY_UNAVAILABLE","message":"Entity is unavailable or unknown."})
+        if state and not available: issues.append({"severity":"warning","code":"ENTITY_UNAVAILABLE","message":"Entity is temporarily unavailable; mapping can be saved but no live measurement is used."})
         if field in self.FIELD_RULES and state:
             classes, units=self.FIELD_RULES[field]; dc=attrs.get("device_class"); unit=attrs.get("unit_of_measurement")
             # v16.0.11: manual mappings are unit/value authoritative.
@@ -261,7 +264,7 @@ class EnergyMappingEngine:
             if not entity_id: missing.append(field); continue
             result=self.validate(field,entity_id)
             if result["status"]=="valid":
-                value = self._numeric(result["state"])
+                value = self._numeric(result["state"]) if result["available"] else None
                 unit = result.get("unit")
                 if value is not None:
                     if field.endswith("_power") or field == "grid_power":

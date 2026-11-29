@@ -9,6 +9,7 @@ import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
@@ -1445,7 +1446,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             core.device_import_manager.last_validation = {"status": "Save Rejected", "message": "Invalid mapping was not saved.", "issues": result["issues"], "mapping_test": result}
             core.energy_mapping.refresh()
             await _refresh_aion_entities(hass)
-            return
+            raise HomeAssistantError("Mapping rejected: " + "; ".join(issue["message"] for issue in result["issues"] if issue["severity"] == "error"))
         core.registry.data.setdefault("entity_mappings", {})[call.data["field"]] = call.data["entity_id"]
         if call.data["field"] in {"grid_power", "grid_import_power", "grid_export_power"}:
             mode = call.data.get("grid_mode", "bidirectional" if call.data["field"] == "grid_power" else "separate")
