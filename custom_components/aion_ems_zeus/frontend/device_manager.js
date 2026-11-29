@@ -439,14 +439,16 @@ class AionEmsDeviceManager extends HTMLElement {
   s(...ids){for(const id of ids){const state=this._hass?.states?.[id];if(state)return state;}return undefined;}
   slug(v){return String(v||"device").toLowerCase().replace(/^sensor\./,"").replace(/[^a-z0-9_]+/g,"_").replace(/^_+|_+$/g,"").slice(0,48)||"device";}
   async call(service,data={},quiet=false){
+    const mappingDraft=service==="save_entity_mapping"?Array.from(this.shadowRoot.querySelectorAll("input[id^=map-],#batterySign,#gridSign,input[name=batteryMode],input[name=gridMode]")).map(el=>({id:el.id,name:el.name,value:el.value,checked:el.checked,type:el.type})):null;
+    let failed=false;
     this._busy=true;this._error="";if(!quiet)this._message=`Running ${service}…`;this.render();
     try{
       await this._hass.callService("aion_ems_zeus",service,data);
       await this._hass.callService("homeassistant","update_entity",{entity_id:["sensor.aion_ems_zeus_device_manager","sensor.aion_ems_zeus_registry_summary","sensor.aion_ems_zeus_energy_mapping","sensor.aion_ems_zeus_energy_flow"]});
       if(!quiet)this._message=`${service} completed`;
       return true;
-    }catch(e){this._error=e.message||String(e);this._message=`${service} failed`;return false;}
-    finally{this._busy=false;this.render();}
+    }catch(e){failed=true;this._error=e.message||String(e);this._message=`${service} failed`;return false;}
+    finally{this._busy=false;this.render();if(mappingDraft){for(const item of mappingDraft){if(!failed&&item.id===`map-${data.field}`)continue;const el=item.id?this.shadowRoot.getElementById(item.id):Array.from(this.shadowRoot.querySelectorAll("input[type=radio]")).find(x=>x.name===item.name&&x.value===item.value);if(!el)continue;if(item.type==="radio"){el.checked=item.checked;if(el.checked)el.dispatchEvent(new Event("change"));}else el.value=item.value;}this._unsavedChanges=true;}}
   }
   entities(){
     return Object.values(this._hass?.states||{})
@@ -4963,7 +4965,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
   commandCenterPage(){
     const n=(v,d=0)=>{const x=Number(v);return Number.isFinite(x)?x:d;};
     const today=this.periodData('today')||{}, quality=this.s('sensor.aion_ems_zeus_data_quality')?.attributes||{}, health=this.s('sensor.aion_ems_zeus_system_health')?.attributes||{}, forecast=this.s('sensor.aion_ems_zeus_forecast')?.attributes||{}, accuracy=this.s('sensor.aion_ems_zeus_prediction_accuracy')?.attributes||{}, learning=this.s('sensor.aion_ems_zeus_learning_intelligence')?.attributes||this.s('sensor.aion_ems_zeus_learning_preview')?.attributes||{}, weather=this.s('sensor.aion_ems_zeus_weather_context')?.attributes||{}, efficiency=this.s('sensor.aion_ems_zeus_home_efficiency')?.attributes||{}, seasonal=this.s('sensor.aion_ems_zeus_seasonal_analysis','sensor.aion_ems_zeus_energy_topology')?.attributes||{}, predictiveBattery=this.s('sensor.aion_ems_zeus_predictive_battery')?.attributes||{}, finance=this.s('sensor.aion_ems_zeus_finance_summary')?.attributes||{}, now=new Date();
-    const zeusVersion=String(this.s('sensor.aion_ems_zeus_platform_status')?.attributes?.version||'16.0.701').replace(/^v/i,'');
+    const zeusVersion=String(this.s('sensor.aion_ems_zeus_platform_status')?.attributes?.version||'16.0.702').replace(/^v/i,'');
     const control=this.s('sensor.aion_ems_zeus_smart_control_safety')?.attributes||{};
     const financeYear=this.financePeriodValueData('year',finance),financeTotal=this.financePeriodValueData('total',finance),financeCurrency=finance.currency||'CHF';
     const incomeYear=Math.max(0,n(financeYear.finance_export_revenue)),incomeTotal=Math.max(0,n(financeTotal.finance_export_revenue));
@@ -5323,7 +5325,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const qa=this.s('sensor.aion_ems_zeus_qa_diagnostics')?.attributes||{};
     const perf=this.s('sensor.aion_ems_zeus_performance_diagnostics')?.attributes||{};
     const finance=this.s('sensor.aion_ems_zeus_finance_summary')?.attributes||{};
-    const version=String(platform.version||'16.0.701').replace(/^v/i,'');
+    const version=String(platform.version||'16.0.702').replace(/^v/i,'');
     const source=flow.source_snapshot&&typeof flow.source_snapshot==='object'?flow.source_snapshot:{};
     const sourceKeys=['solar_power','grid_import_power','grid_export_power','battery_charge_power','battery_discharge_power','grid_power','battery_power'];
     const sources={};
@@ -5389,7 +5391,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const platform=this.s('sensor.aion_ems_zeus_platform_status')?.attributes||{};
     const qa=this.s('sensor.aion_ems_zeus_qa_diagnostics')?.attributes||{};
     const perf=this.s('sensor.aion_ems_zeus_performance_diagnostics')?.attributes||{};
-    const version=String(platform.version||'16.0.701').replace(/^v/i,'');
+    const version=String(platform.version||'16.0.702').replace(/^v/i,'');
     const sourceSnapshot=flow.source_snapshot&&typeof flow.source_snapshot==='object'?flow.source_snapshot:{};
     const fmtTs=v=>{if(!v)return '—';try{return new Date(v).toLocaleString();}catch(_e){return String(v)}};
     const fmtVal=v=>{const n=Number(v);return Number.isFinite(n)?this.watts(n):'—';};
@@ -5457,7 +5459,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const latency=Number(flowRoot.update_latency_ms??flow.update_latency_ms??this.s('sensor.aion_ems_zeus_performance_diagnostics')?.attributes?.update_latency_ms);
     const skew=Number(flow.source_skew_ms);
     const supervised=Number(control.permissioned_candidates||0)>0?'Supervised control':'Observe only';
-    const frontendVersion='16.0.701';
+    const frontendVersion='16.0.702';
     const versionMatch=version===frontendVersion;
     const qaRun=!!(qa.status&&String(qa.status).toLowerCase()!=='not run');
     const qaErrors=Number(qa.error_count||0),qaWarnings=Number(qa.warning_count||0);
