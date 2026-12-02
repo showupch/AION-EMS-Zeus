@@ -1,6 +1,9 @@
 {
   "domain": "aion_ems_zeus",
   "name": "AION EMS Zeus",
+  "after_dependencies": [
+    "hassio"
+  ],
   "categories": [
     "energy.meters_monitoring",
     "energy.solar_batteries",
