@@ -2,7 +2,7 @@
 
 DOMAIN = "aion_ems_zeus"
 NAME = "AION EMS"
-VERSION = "16.0.715"
+VERSION = "16.0.716"
 
 PLATFORMS = ["sensor"]
 
