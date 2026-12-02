@@ -869,27 +869,15 @@ class IntegrationHub:
         under Settings > System > Storage.  The integration only reads this list;
         it never creates, changes, mounts, or removes storage.
         """
-        import os
-        from homeassistant.helpers.aiohttp_client import async_get_clientsession
-
-        token = str(os.environ.get("SUPERVISOR_TOKEN", "") or "").strip()
-        if not token:
-            return [], "Supervisor storage API is unavailable on this installation."
-        session = async_get_clientsession(self.hass)
+        import asyncio
         try:
-            async with session.get(
-                "http://supervisor/mounts",
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=10,
-            ) as response:
-                if response.status != 200:
-                    return [], f"Home Assistant storage API returned HTTP {response.status}."
-                payload = await response.json(content_type=None)
+            from homeassistant.components.hassio import get_supervisor_client
+            client = get_supervisor_client(self.hass)
+            info = await asyncio.wait_for(client.mounts.info(), timeout=10)
+            mounts = [mount.to_dict() for mount in info.mounts]
         except Exception as err:  # Network/API availability must not break Zeus startup.
             return [], f"Unable to read Home Assistant network storage: {err}"
 
-        data = payload.get("data", payload) if isinstance(payload, dict) else {}
-        mounts = data.get("mounts", []) if isinstance(data, dict) else []
         rows = []
         for item in mounts if isinstance(mounts, list) else []:
             if not isinstance(item, dict):
@@ -1189,46 +1177,35 @@ class IntegrationHub:
 
     async def _async_create_supervisor_backup(self, cfg, candidate):
         """Create a Home Assistant partial backup in managed backup storage."""
-        import os
-        from datetime import datetime, timezone, timedelta
-        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+        import asyncio
+        from datetime import datetime, timezone
 
-        token = str(os.environ.get("SUPERVISOR_TOKEN", "") or "").strip()
-        if not token:
-            raise ValueError("Home Assistant Supervisor backup API is unavailable")
         location = str(candidate.get("name", "") or "").strip()
         if not location:
             raise ValueError("The selected Home Assistant backup storage has no storage identity")
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        payload = {
-            "name": f"AION EMS Zeus {stamp}",
-            "homeassistant": True,
-            "addons": [],
-            "folders": [],
-            "compressed": True,
-            "location": location,
-            "homeassistant_exclude_database": True,
-            "background": False,
-        }
-        session = async_get_clientsession(self.hass)
         try:
-            async with session.post(
-                "http://supervisor/backups/new/partial",
-                headers={"Authorization": f"Bearer {token}"},
-                json=payload,
-                timeout=300,
-            ) as response:
-                result = await response.json(content_type=None)
-                if response.status not in (200, 201):
-                    message = result.get("message") if isinstance(result, dict) else str(result)
-                    raise ValueError(f"Home Assistant backup creation failed: {message or 'unknown error'}")
-        except ValueError:
-            raise
+            from homeassistant.components.hassio import get_supervisor_client
+            from aiohasupervisor.models.backups import PartialBackupOptions
+
+            client = get_supervisor_client(self.hass)
+            options = PartialBackupOptions(
+                name=f"AION EMS Zeus {stamp}",
+                homeassistant=True,
+                addons=[],
+                folders=[],
+                compressed=True,
+                location=[location],
+                homeassistant_exclude_database=True,
+                background=False,
+            )
+            result = await asyncio.wait_for(client.backups.partial_backup(options), timeout=300)
+            slug = str(result.slug or "")
+            if not slug:
+                raise ValueError("Supervisor did not confirm a completed backup")
         except Exception as err:
             raise ValueError(f"Unable to create Home Assistant backup: {err}") from err
 
-        data = result.get("data", result) if isinstance(result, dict) else {}
-        slug = str(data.get("slug", "") or "") if isinstance(data, dict) else ""
         cfg.update({
             "last_backup": slug or f"Home Assistant backup on {location}",
             "last_backup_status": "Success",
