@@ -4973,7 +4973,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
   commandCenterPage(){
     const n=(v,d=0)=>{const x=Number(v);return Number.isFinite(x)?x:d;};
     const today=this.periodData('today')||{}, quality=this.s('sensor.aion_ems_zeus_data_quality')?.attributes||{}, health=this.s('sensor.aion_ems_zeus_system_health')?.attributes||{}, forecast=this.s('sensor.aion_ems_zeus_forecast')?.attributes||{}, accuracy=this.s('sensor.aion_ems_zeus_prediction_accuracy')?.attributes||{}, learning=this.s('sensor.aion_ems_zeus_learning_intelligence')?.attributes||this.s('sensor.aion_ems_zeus_learning_preview')?.attributes||{}, weather=this.s('sensor.aion_ems_zeus_weather_context')?.attributes||{}, efficiency=this.s('sensor.aion_ems_zeus_home_efficiency')?.attributes||{}, seasonal=this.s('sensor.aion_ems_zeus_seasonal_analysis','sensor.aion_ems_zeus_energy_topology')?.attributes||{}, predictiveBattery=this.s('sensor.aion_ems_zeus_predictive_battery')?.attributes||{}, finance=this.s('sensor.aion_ems_zeus_finance_summary')?.attributes||{}, now=new Date();
-    const zeusVersion=String(this.s('sensor.aion_ems_zeus_platform_status')?.attributes?.version||'16.0.714').replace(/^v/i,'');
+    const zeusVersion=String(this.s('sensor.aion_ems_zeus_platform_status')?.attributes?.version||'16.0.715').replace(/^v/i,'');
     const control=this.s('sensor.aion_ems_zeus_smart_control_safety')?.attributes||{};
     const financeYear=this.financePeriodValueData('year',finance),financeTotal=this.financePeriodValueData('total',finance),financeCurrency=finance.currency||'CHF';
     const incomeYear=Math.max(0,n(financeYear.finance_export_revenue)),incomeTotal=Math.max(0,n(financeTotal.finance_export_revenue));
@@ -5333,7 +5333,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const qa=this.s('sensor.aion_ems_zeus_qa_diagnostics')?.attributes||{};
     const perf=this.s('sensor.aion_ems_zeus_performance_diagnostics')?.attributes||{};
     const finance=this.s('sensor.aion_ems_zeus_finance_summary')?.attributes||{};
-    const version=String(platform.version||'16.0.714').replace(/^v/i,'');
+    const version=String(platform.version||'16.0.715').replace(/^v/i,'');
     const source=flow.source_snapshot&&typeof flow.source_snapshot==='object'?flow.source_snapshot:{};
     const sourceKeys=['solar_power','grid_import_power','grid_export_power','battery_charge_power','battery_discharge_power','grid_power','battery_power'];
     const sources={};
@@ -5399,7 +5399,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const platform=this.s('sensor.aion_ems_zeus_platform_status')?.attributes||{};
     const qa=this.s('sensor.aion_ems_zeus_qa_diagnostics')?.attributes||{};
     const perf=this.s('sensor.aion_ems_zeus_performance_diagnostics')?.attributes||{};
-    const version=String(platform.version||'16.0.714').replace(/^v/i,'');
+    const version=String(platform.version||'16.0.715').replace(/^v/i,'');
     const sourceSnapshot=flow.source_snapshot&&typeof flow.source_snapshot==='object'?flow.source_snapshot:{};
     const fmtTs=v=>{if(!v)return '—';try{return new Date(v).toLocaleString();}catch(_e){return String(v)}};
     const fmtVal=v=>{const n=Number(v);return Number.isFinite(n)?this.watts(n):'—';};
@@ -5467,7 +5467,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const latency=Number(flowRoot.update_latency_ms??flow.update_latency_ms??this.s('sensor.aion_ems_zeus_performance_diagnostics')?.attributes?.update_latency_ms);
     const skew=Number(flow.source_skew_ms);
     const supervised=Number(control.permissioned_candidates||0)>0?'Supervised control':'Observe only';
-    const frontendVersion='16.0.714';
+    const frontendVersion='16.0.715';
     const versionMatch=version===frontendVersion;
     const qaRun=!!(qa.status&&String(qa.status).toLowerCase()!=='not run');
     const qaErrors=Number(qa.error_count||0),qaWarnings=Number(qa.warning_count||0);
