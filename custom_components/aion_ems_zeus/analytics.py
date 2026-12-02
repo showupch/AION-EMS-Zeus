@@ -3744,7 +3744,7 @@ class ForecastEngine:
                 "sample_count": max(len(solar_values), len(house_values)),
             })
 
-        valid = [h for h in hourly if h["sample_count"] > 0]
+        production_history_ready = any(h["sample_count"] > 0 for h in hourly)
 
         def energy(rows, key):
             return round(sum((h.get(key) or 0) for h in rows) / 1000, 2)
@@ -5161,7 +5161,7 @@ class ForecastEngine:
         }
 
         self.last = {
-            "status": "Ready" if valid else "Waiting",
+            "status": "Ready" if production_history_ready else "Waiting",
             "method": method,
             "confidence": confidence,
             "confidence_label": confidence_label,
@@ -5211,7 +5211,7 @@ class ForecastEngine:
                 f"Next 24 hours: {today_solar:.1f} kWh solar, {today_load:.1f} kWh consumption, "
                 f"{next24_flexible_surplus_kwh:.1f} kWh flexible surplus after expected battery charging, {today_import:.1f} kWh import and "
                 f"{today_export:.1f} kWh export."
-                if valid else "More historical samples are needed for a forecast."
+                if production_history_ready else "More historical samples are needed for a forecast."
             ),
             "limitations": "Rolling 24-hour headline forecast with calendar-aligned 7-day local statistical outlook. Future weather adjustment is applied only when timestamped Home Assistant forecast rows are available; otherwise Zeus preserves the learned historical solar profile and lowers confidence. Mature completed pre-day comparisons can apply a bounded global correction (±15%) or, when enough matching evidence exists, a stricter Sunny/Cloudy contextual correction (±12.5%). Raw forecast values remain exposed for audit. Battery projection uses conservative generic efficiency and capacity assumptions until battery metadata is available.",
             "safety": "Forecast and recommendations only. No device control.",
