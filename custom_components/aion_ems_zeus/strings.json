@@ -15,5 +15,35 @@
     "abort": {
       "already_configured": "AION EMS Zeus is already configured."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Forecast shadow collection",
+        "description": "Opt in to shadow collection using the saved PV array geometry. This does not promote an adaptive forecast.",
+        "data": {
+          "enabled": "Enable shadow collection",
+          "pv_source_verified": "The mapped solar energy sensor measures PV generation only",
+          "battery_present": "Battery is present",
+          "solar_limit_w": "Solar power limit used for projections (W)"
+        }
+      }
+    },
+    "error": {
+      "shadow_configuration_invalid": "Zeus could not validate the saved shadow configuration. Check the Home Assistant log for details.",
+      "shadow_core_unavailable": "Zeus is still loading. Reopen these options after the integration has started.",
+      "shadow_pv_confirmation_required": "Confirm that the mapped energy sensor measures only PV generation.",
+      "shadow_power_limit_invalid": "Enter a positive solar projection power limit in watts.",
+      "shadow_pv_mapping_missing": "Save a lifetime solar energy sensor in Zeus Energy Mapping before enabling shadow collection.",
+      "shadow_pv_mapping_ambiguous": "The lifetime PV sensor is also mapped to another energy role. Shadow collection requires an unambiguous PV source.",
+      "shadow_hybrid_unverified": "The device registry contains a hybrid inverter or an ambiguous record. Shadow collection requires separate verification for this configuration.",
+      "shadow_pv_unavailable": "The mapped lifetime PV sensor is currently missing, unknown or unavailable.",
+      "shadow_pv_invalid_reading": "The mapped PV sensor must report a finite, nonnegative energy reading.",
+      "shadow_pv_sensor_class": "The mapped lifetime PV sensor must have device class energy and state class total_increasing.",
+      "shadow_pv_sensor_unit": "The mapped lifetime PV sensor must report energy in Wh, kWh or MWh.",
+      "shadow_geometry_missing": "No PV array geometry is saved in Zeus. Save the capacity, azimuth and tilt for each array.",
+      "shadow_geometry_invalid": "A saved PV array is missing a valid capacity, azimuth or tilt.",
+      "shadow_model_invalid": "The saved shadow forecast model identifier is invalid."
+    }
   }
 }
