@@ -147,11 +147,15 @@ class PlanningEngine:
         }
 
         finance = self.core.finance.summary() or {}
-        import_tariff = self._num(finance.get("import_tariff"))
-        export_tariff = self._num(finance.get("export_tariff"))
-        expected_import_cost = expected_import * import_tariff
-        expected_export_credit = expected_export * export_tariff
-        expected_solar_saving = min(expected_consumption, expected_solar) * import_tariff
+        from .finance_evidence import fixed_projection_rates, projected_value
+
+        import_tariff, export_tariff = fixed_projection_rates(finance)
+        expected_import_cost = projected_value(
+            expected_import if forecast_availability["expected_grid_import_kwh"] else None, import_tariff)
+        expected_export_credit = projected_value(
+            expected_export if forecast_availability["expected_grid_export_kwh"] else None, export_tariff)
+        expected_solar_saving = projected_value(
+            min(expected_consumption, expected_solar) if solar_available and home_available else None, import_tariff)
 
         energy_flow = self._energy_flow_snapshot()
         flows = energy_flow.get("flows") if isinstance(energy_flow.get("flows"), dict) else {}
@@ -173,9 +177,9 @@ class PlanningEngine:
             "expected_grid_import_kwh": round(expected_import, 3),
             "expected_grid_export_kwh": round(expected_export, 3),
             "expected_battery_soc_start_percent": round(soc, 1),
-            "expected_import_cost": round(expected_import_cost, 2),
-            "expected_export_credit": round(expected_export_credit, 2),
-            "expected_solar_saving": round(expected_solar_saving, 2),
+            "expected_import_cost": round(expected_import_cost, 2) if expected_import_cost is not None else None,
+            "expected_export_credit": round(expected_export_credit, 2) if expected_export_credit is not None else None,
+            "expected_solar_saving": round(expected_solar_saving, 2) if expected_solar_saving is not None else None,
             "confidence_percent": round(max(0.0, min(100.0, confidence)), 1),
             "weather_summary": str(weather),
             "currency": str(finance.get("currency") or "CHF"),

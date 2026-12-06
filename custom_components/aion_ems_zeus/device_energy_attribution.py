@@ -6,6 +6,7 @@ occurred; mapped device energy remains authoritative for period totals.
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 import asyncio
 import logging
@@ -13,7 +14,9 @@ import math
 from typing import Any
 
 from .device_roles import is_consuming_load
-from .period_authority import canonical_period_window
+from .measurement_evidence import energy_value
+from .period_authority import PeriodWindow, accounting_year_start, canonical_period_window, trusted_data_epoch
+from .finance_evidence import device_grid_finance, device_import_pricer, qualified_gross_flows
 
 from homeassistant.util import dt as dt_util
 from homeassistant.components.recorder import get_instance, history
@@ -35,7 +38,8 @@ class DeviceEnergyAttributionEngine:
         "year": (366, "hourly_statistics"),
     }
 
-    def __init__(self, hass, event_bus, registry, device_analytics) -> None:
+    def __init__(self, hass, event_bus, registry, device_analytics, finance_analytics=None) -> None:
+        self._finance_analytics = finance_analytics
         self.hass = hass
         self.event_bus = event_bus
         self.registry = registry
@@ -329,7 +333,7 @@ class DeviceEnergyAttributionEngine:
                 "recorder", "get_statistics",
                 {
                     "statistic_ids": ids,
-                    "start_time": start,
+                    "start_time": dt_util.as_utc(start) - timedelta(hours=1),
                     "end_time": end,
                     "period": "hour",
                     "types": ["sum", "state"],
@@ -348,7 +352,11 @@ class DeviceEnergyAttributionEngine:
             rows = [r for r in (raw or {}).get(eid, []) if isinstance(r, dict)]
             def _stamp(v):
                 if isinstance(v, (float, int)):
-                    return datetime.fromtimestamp(float(v), tz=timezone.utc).isoformat()
+                    try:
+                        epoch = v / 1000 if abs(v) > 10_000_000_000 else v
+                        return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
+                    except (OverflowError, OSError, ValueError):
+                        return None
                 if isinstance(v, datetime):
                     return dt_util.as_utc(v).isoformat()
                 if isinstance(v, str):
@@ -378,7 +386,10 @@ class DeviceEnergyAttributionEngine:
                     continue
                 if ts and math.isfinite(value):
                     ordered.append((datetime.fromisoformat(ts), value))
-            ordered.sort()
+            timestamps = {}
+            for stamp, _ in ordered:
+                timestamps[stamp] = timestamps.get(stamp, 0) + 1
+            ordered = sorted((stamp, value) for stamp, value in ordered if timestamps[stamp] == 1)
             deltas = {}
             rejected_gaps = rejected_resets = 0
             for (prev_ts, prev_value), (curr_ts, curr_value) in zip(ordered, ordered[1:]):
@@ -389,7 +400,7 @@ class DeviceEnergyAttributionEngine:
                 if change < 0:
                     rejected_resets += 1
                     continue
-                if change > 0 and prev_ts >= dt_util.as_utc(start) and curr_ts <= dt_util.as_utc(end):
+                if curr_ts >= dt_util.as_utc(start) and curr_ts + timedelta(hours=1) <= dt_util.as_utc(end):
                     deltas[curr_ts.isoformat()] = change
             hourly_deltas[eid] = deltas
             diagnostics[eid] = {
@@ -445,24 +456,33 @@ class DeviceEnergyAttributionEngine:
         for entity_id in ids:
             rows = [row for row in list((raw or {}).get(entity_id) or []) if isinstance(row, dict)]
             samples: dict[str, float] = {}
+            duplicates = set()
             for row in rows:
                 value = row.get("mean")
                 if value is None:
                     continue
-                try:
-                    watts = max(0.0, float(value))
-                except (TypeError, ValueError):
+                watts = energy_value(value)
+                if watts is None:
                     continue
                 stamp = row.get("start")
                 if isinstance(stamp, (int, float)):
-                    dt = datetime.fromtimestamp(float(stamp), tz=timezone.utc)
+                    try:
+                        epoch = stamp / 1000 if abs(stamp) > 10_000_000_000 else stamp
+                        dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
+                    except (OverflowError, OSError, ValueError):
+                        continue
                 elif isinstance(stamp, str):
                     dt = dt_util.parse_datetime(stamp)
                 else:
                     dt = stamp if isinstance(stamp, datetime) else None
                 if dt is None:
                     continue
-                samples[dt_util.as_utc(dt).isoformat()] = watts
+                key = dt_util.as_utc(dt).isoformat()
+                if key in samples:
+                    duplicates.add(key)
+                samples[key] = watts
+            for key in duplicates:
+                samples.pop(key, None)
             result[entity_id] = samples
             diagnostics[entity_id] = {
                 "entity_id": entity_id,
@@ -480,16 +500,39 @@ class DeviceEnergyAttributionEngine:
         """Return whether the in-memory DEA snapshot is fresh enough for UI use."""
         import time
         age_limit = self._cache_seconds if max_age_seconds is None else max(0, int(max_age_seconds))
-        return bool(self.last.get("generated_at")) and (time.monotonic() - self._last_refresh_monotonic) < age_limit
+        generated = dt_util.parse_datetime(self.last.get("generated_at") or "")
+        epoch = trusted_data_epoch()
+        cached_epoch = self.last.get("accounting_start")
+        tariffs = (self.registry.data.get("sources") or {}).get("tariffs") or {}
+        now = dt_util.now()
+        if not (getattr(self, "_pricing_snapshot", {}) == tariffs
+                and cached_epoch == (epoch.isoformat() if epoch else None)
+                and generated and dt_util.as_local(generated).date() == now.date()
+                and (time.monotonic() - self._last_refresh_monotonic) < age_limit):
+            return False
+        cached_periods = self.last.get("periods") or {}
+        for name in (*self.PERIODS, "total"):
+            expected = canonical_period_window(name, now).start
+            entry = cached_periods.get(name)
+            if entry is None:
+                return False
+            cached = entry.get("start")
+            if expected is None:
+                if cached:
+                    return False
+            elif not cached or dt_util.parse_datetime(cached) != expected:
+                return False
+        return True
 
     @staticmethod
-    def _period_energy(device: dict[str, Any], period: str) -> float:
+    def _period_energy(device: dict[str, Any], period: str) -> float | None:
         key = {
             "today": "energy_today_kwh", "week": "energy_week_kwh",
             "month": "energy_month_kwh", "year": "energy_year_kwh",
             "total": "energy_total_kwh",
         }.get(period, "energy_today_kwh")
-        return max(DeviceEnergyAttributionEngine._num(device.get(key)), 0.0)
+        available = device.get("energy_periods_available") or ()
+        return energy_value(device.get(key)) if period in available else None
 
 
     @staticmethod
@@ -505,20 +548,12 @@ class DeviceEnergyAttributionEngine:
         instead of collapsing to 0-of-0 loads.
         """
         row = dict(device)
-        energy = 0.0
-        # Reuse Device Analytics' own daily-meter rules so a lifetime
-        # total_increasing entity is never mistaken for today's consumption.
         try:
             measured, _method = self.device_analytics._measured_today_energy(device)
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             measured = None
-        if measured is not None:
-            energy = max(self._num(measured), 0.0)
-        row.setdefault("energy_today_kwh", round(energy, 3))
-        row.setdefault("energy_week_kwh", round(energy, 3))
-        row.setdefault("energy_month_kwh", round(energy, 3))
-        row.setdefault("energy_year_kwh", round(energy, 3))
-        row.setdefault("energy_total_kwh", round(energy, 3))
+        row["energy_today_kwh"] = energy_value(measured)
+        row["energy_periods_available"] = ["today"] if row["energy_today_kwh"] is not None else []
         row["dea_registry_fallback"] = True
         return row
 
@@ -638,6 +673,28 @@ class DeviceEnergyAttributionEngine:
                 return self.last
             return await self._async_refresh_locked()
 
+    @staticmethod
+    def _household_source_mix(series, stamp):
+        """Return bounded, same-hour supply to a metered household in kWh."""
+        if not {"house", "grid_import"} <= series.keys() or any(stamp not in rows for rows in series.values()):
+            return None
+        values = {key: rows[stamp] / 1000 for key, rows in series.items()}
+        house = values["house"]
+        generation = sum(values.get(key, 0) for key in ("solar", "wind", "generator"))
+        sinks = values.get("grid_export", 0) + values.get("battery_charge", 0)
+        battery, grid = values.get("battery_discharge", 0), values["grid_import"]
+        exported = values.get("grid_export", 0)
+        if (house <= 0 or (exported > 0 and (battery > 0 or grid > 0))
+                or abs(generation + battery + grid - sinks - house) > max(.05, house * .05)):
+            return None
+        # Local generation is credited only after export and charging. Any
+        # surplus grid/battery energy beyond demand is not attributed to loads.
+        local = min(house, max(0, generation - sinks))
+        battery_home = min(battery, house - local)
+        grid_home = min(grid, house - local - battery_home)
+        return {**{key: local * values.get(key, 0) / generation if generation else 0
+                   for key in ("solar", "wind", "generator")}, "battery": battery_home, "grid": grid_home}
+
     async def _async_refresh_locked(self) -> dict[str, Any]:
         registry_devices = list(self.registry.data.get("devices", []) or [])
         registry_with_power = [d for d in registry_devices if d.get("power_entity")]
@@ -648,489 +705,53 @@ class DeviceEnergyAttributionEngine:
         sources = self._source_entities()
         required_sources = [x for x in sources.values() if x]
         now = dt_util.now()
-        period_payload: dict[str, Any] = {}
-        per_device: dict[str, dict[str, Any]] = {str(d.get("id")): {"id": d.get("id"), "name": d.get("name"), "periods": {}} for d in devices}
 
-        # v16.0.174: fetch one aggregated Year window for Week + Month + Year.
-        # Long DEA periods use Home Assistant hourly statistics rather than raw
-        # Recorder states. Today retains detailed raw history because its short
-        # window benefits from 5-minute timing.
-        all_power_ids = required_sources + [str(d.get("power_entity")) for d in devices if d.get("power_entity")]
-        month_window = canonical_period_window("month", now)
-        week_window = canonical_period_window("week", now)
-        year_window = canonical_period_window("year", now)
-        month_start = month_window.start or dt_util.start_of_local_day(now - timedelta(days=31))
-        week_start = week_window.start or dt_util.start_of_local_day(now - timedelta(days=6))
-        year_start = year_window.start or month_start
-        long_start = min(month_start, week_start, year_start)
-        long_aligned, long_diagnostics = await self._statistics_power(all_power_ids, long_start, now)
+        periods = {name: canonical_period_window(name, now) for name in (*self.PERIODS, "total")}
+        # Billing buckets share the same query and household allocation as Year.
+        from calendar import monthrange
+        from copy import deepcopy
 
-        # Only query cumulative counters for loads lacking hourly power
-        # statistics. Bound the raw Recorder query to the current month,
-        # never the entire lifetime of the installation.
-        counter_ids = list(dict.fromkeys(
-            str(d.get("energy_entity")) for d in devices
-            if d.get("energy_entity") and d.get("power_entity")
-            and (not long_aligned.get(str(d.get("power_entity")))
-                 or str(d.get("type") or "").lower() in
-                 ("ev_charger", "ev_charger_wallbox", "wallbox"))
-        ))
-        try:
-            counter_intervals, counter_diagnostics = await self._energy_counter_intervals(
-                counter_ids, month_start, now
-            )
-        except Exception as err:
-            _LOGGER.warning("DEA energy-counter interval query failed: %s", err)
-            counter_intervals, counter_diagnostics = {}, {}
-        # Independent read-only check: long-term statistics can survive
-        # beyond the Recorder raw-state retention window.
-        counter_stat_hours, counter_statistics = await self._counter_statistics_diagnostics(
-            counter_ids, month_start, now
+        billing_floor = accounting_year_start(now.date())
+        start_of_year = dt_util.start_of_local_day(billing_floor)
+        cursor = start_of_year
+        epoch = trusted_data_epoch()
+        while cursor <= now:
+            year = cursor.year + (cursor.month == 12)
+            month = cursor.month % 12 + 1
+            following = cursor.replace(year=year, month=month,
+                                       day=min(billing_floor.day, monthrange(year, month)[1]))
+            begin = max(cursor, epoch) if epoch else cursor
+            end = min(now, following)
+            if begin < end:
+                key = "billing:" + cursor.strftime("%Y-%m")
+                periods[key] = PeriodWindow(key, begin, end, "Configured billing month")
+            cursor = following
+        tariffs = deepcopy((self.registry.data.get("sources") or {}).get("tariffs") or {})
+        recorder_days = getattr(self.device_analytics, "_recorder_days", {})
+        if not isinstance(recorder_days, dict):
+            recorder_days = {}
+        start = min(window.start for name, window in periods.items() if name != "total")
+        power_ids = required_sources + [d.get("power_entity") for d in devices]
+        counter_ids = [d.get("energy_entity") for d in devices]
+        powers, diagnostics = await self._statistics_power(power_ids, start, now)
+        counters, counter_diagnostics = await self._counter_statistics_diagnostics(counter_ids, start, now)
+        per_device, period_payload = await self.hass.async_add_executor_job(
+            self._allocate_periods, devices, sources, powers, diagnostics,
+            counters, counter_diagnostics, periods, now, tariffs, recorder_days,
+            getattr(self._finance_analytics, "_ha_finance_meter_hourly", None),
+            getattr(self._finance_analytics, "_ha_finance_gross_exclusions", frozenset()),
+            getattr(self._finance_analytics, "_ha_finance_other_generation", False),
         )
-
-        for period_name, (days, resolution) in self.PERIODS.items():
-            # v14.0.0-alpha.22.8.9.2: all accounting engines consume one
-            # canonical local-calendar period authority. DEA no longer rebuilds
-            # Today / Week / Month boundaries independently.
-            window = canonical_period_window(period_name, now)
-            start = window.start
-            if start is None:
-                start = dt_util.start_of_local_day(now - timedelta(days=days-1))
-            entity_ids = all_power_ids
-            if period_name == "today":
-                seconds = 300
-                try:
-                    aligned, history_diagnostics = await self._history_power(entity_ids, start, now, seconds)
-                except Exception as err:
-                    period_payload[period_name] = {
-                        "status": "Fallback", "reason": f"recorder_history_error: {err}",
-                        "resolution": resolution,
-                    }
-                    aligned = {}
-                    history_diagnostics = {}
-            else:
-                seconds = 3600
-                start_utc = dt_util.as_utc(start)
-                aligned = {
-                    entity_id: {ts: value for ts, value in series.items() if (dt_util.parse_datetime(ts) or start_utc) >= start_utc}
-                    for entity_id, series in long_aligned.items()
-                }
-                history_diagnostics = long_diagnostics
-                resolution = "hourly_statistics"
-            source_series = {name: aligned.get(entity, {}) for name, entity in sources.items() if entity}
-            timestamps = sorted(set().union(*(set(s.keys()) for s in source_series.values()))) if source_series else []
-
-            # Reconcile registered-device power at each aligned timestamp before
-            # integrating energy. Registered loads are a subset of whole-home
-            # demand, so their simultaneous summed power can never physically
-            # exceed measured house power. Duplicate mappings, parent/child load
-            # overlap, or Recorder hold-last-value gaps can otherwise inflate
-            # period energy by several times. Scale all registered device powers
-            # proportionally at the affected timestamp, preserving each device's
-            # relative share while enforcing the physical boundary at source.
-            device_power_series = {
-                str(d.get("id")): aligned.get(str(d.get("power_entity") or ""), {})
-                for d in devices
-            }
-            registered_scale_by_ts: dict[str, float] = {}
-            overlap_sample_count = 0
-            min_registered_scale = 1.0
-            house_series_for_reconciliation = source_series.get("house", {})
-            for ts in timestamps:
-                house_w = max(0.0, self._num(house_series_for_reconciliation.get(ts, 0.0)))
-                registered_w = sum(
-                    max(0.0, self._num(series.get(ts, 0.0)))
-                    for series in device_power_series.values()
-                )
-                scale = 1.0
-                if house_w > 0.0 and registered_w > house_w:
-                    scale = house_w / registered_w
-                    overlap_sample_count += 1
-                    min_registered_scale = min(min_registered_scale, scale)
-                registered_scale_by_ts[ts] = scale
-
-            measured_count = 0
-            for device in devices:
-                did = str(device.get("id"))
-                power_entity = str(device.get("power_entity") or "")
-                power = aligned.get(power_entity, {})
-                power_diag = history_diagnostics.get(power_entity, {})
-                solar_e = wind_e = generator_e = battery_e = grid_e = integrated = 0.0
-                used = 0
-                for ts in timestamps:
-                    device_w = max(0.0, power.get(ts, 0.0)) * registered_scale_by_ts.get(ts, 1.0)
-                    if device_w <= 0:
-                        continue
-                    house = max(0.0, source_series.get("house", {}).get(ts, 0.0))
-                    solar = max(0.0, source_series.get("solar", {}).get(ts, 0.0))
-                    wind = max(0.0, source_series.get("wind", {}).get(ts, 0.0))
-                    generator = max(0.0, source_series.get("generator", {}).get(ts, 0.0))
-                    generation = solar + wind + generator
-                    export = max(0.0, source_series.get("grid_export", {}).get(ts, 0.0))
-                    batt_charge = max(0.0, source_series.get("battery_charge", {}).get(ts, 0.0))
-                    batt_dis = max(0.0, source_series.get("battery_discharge", {}).get(ts, 0.0))
-                    grid_imp = max(0.0, source_series.get("grid_import", {}).get(ts, 0.0))
-                    demand = house if house > 1 else max(generation - export - batt_charge + batt_dis + grid_imp, device_w)
-                    generation_home = min(demand, max(0.0, generation - export - batt_charge))
-                    source_denominator = generation if generation > 0 else 0.0
-                    solar_home = generation_home * solar / source_denominator if source_denominator > 0 else 0.0
-                    wind_home = generation_home * wind / source_denominator if source_denominator > 0 else 0.0
-                    generator_home = generation_home * generator / source_denominator if source_denominator > 0 else 0.0
-                    remaining = max(0.0, demand - generation_home)
-                    battery_home = min(remaining, batt_dis)
-                    grid_home = max(0.0, demand - solar_home - battery_home)
-                    if grid_imp > 0:
-                        grid_home = min(demand, max(grid_home, grid_imp))
-                    denom = solar_home + wind_home + generator_home + battery_home + grid_home
-                    if denom <= 0:
-                        continue
-                    interval = device_w * seconds / 3_600_000.0
-                    integrated += interval
-                    solar_e += interval * solar_home / denom
-                    wind_e += interval * wind_home / denom
-                    generator_e += interval * generator_home / denom
-                    battery_e += interval * battery_home / denom
-                    grid_e += interval * grid_home / denom
-                    used += 1
-                configured_energy = self._period_energy(device, period_name)
-                # For the directly measured Today / Week / Month periods, the
-                # registered-load total must come from the exact same Recorder
-                # power-history window that DEA attributes. This prevents a
-                # misclassified cumulative energy entity (for example a lifetime
-                # counter exposed as measurement) from inflating a month-to-date
-                # device total into MWh. Energy-meter period totals remain the
-                # fallback when usable power history is not available.
-                authoritative = integrated if integrated > 0 and used > 0 else configured_energy
-                if integrated > 0 and authoritative >= 0 and used > 0:
-                    # With power-history authority this is normally 1.0, but keep
-                    # the reconciliation scale explicit for numerical symmetry.
-                    scale = authoritative / integrated if integrated > 0 else 0
-                    solar_e *= scale; wind_e *= scale; generator_e *= scale; battery_e *= scale; grid_e *= scale
-                    quality = "Measured power history"
-                    fallback_reason = None
-                    measured_count += 1
-                else:
-                    solar_e = wind_e = generator_e = battery_e = 0.0
-                    # Missing synchronized power evidence does not establish
-                    # a grid-only charging source. Preserve measured energy,
-                    # but leave its source unattributed.
-                    grid_e = 0.0
-                    quality = "Source unverified"
-                    if not device.get("power_entity"):
-                        fallback_reason = "power entity not mapped"
-                    elif not power:
-                        fallback_reason = (
-                            f"{power_diag.get('diagnostic_status', 'no_history')}: "
-                            f"raw={power_diag.get('raw_state_count', 0)}, "
-                            f"numeric={power_diag.get('numeric_state_count', 0)}, "
-                            f"entity={power_entity or 'not_mapped'}"
-                        )
-                    elif not timestamps:
-                        fallback_reason = "whole-home source power history unavailable"
-                    elif authoritative <= 0:
-                        fallback_reason = "no authoritative device energy in selected period"
-                    else:
-                        fallback_reason = "no overlapping usable power samples"
-                # Retain only internal counters needed for attribution flow.
-                counter_diag = {}
-                if (quality == "Source unverified" and period_name in ("today", "week", "month")
-                    and authoritative > 0 and device.get("energy_entity")):
-                    counter_id = str(device.get("energy_entity"))
-                    # Prefer older long-term hourly sum deltas; the raw
-                    # Recorder states may have been purged. Never add both.
-                    counter_rows = counter_stat_hours.get(counter_id, {}) or counter_intervals.get(counter_id, {})
-                    counter_diag["counter_source"] = (
-                        "hourly_statistics_sum" if counter_stat_hours.get(counter_id)
-                        else "raw_recorder_intervals" if counter_rows else "none"
-                    )
-                    # Source measurements and counter increments must share
-                    # an exact UTC hourly bucket. Never infer grid-only use.
-                    source_hours = {
-                        ts for series in source_series.values() for ts in series
-                    }
-                    counter_diag["counter_bucket_count"] = len(counter_rows)
-                    counter_diag["matched_source_buckets"] = 0
-                    counter_diag["complete_source_buckets"] = 0
-                    counter_diag["source_balance_accepted_hours"] = 0
-                    counter_diag["accepted_counter_kwh"] = 0.0
-                    counter_diag["rejected_source_balance_hours"] = 0
-                    counter_diag["rejected_no_house_hours"] = 0
-                    counter_diag["rejected_hours"] = []
-                    counter_diag["rejected_counter_kwh"] = 0.0
-                    counter_diag["rejected_house_excluded_ev_possible"] = 0
-                    counter_diag["rejected_supply_balance"] = 0
-                    counter_diag["rejected_ev_exceeds_house"] = 0
-                    counter_diag["rejected_ev_exceeds_site_supply"] = 0
-                    counter_diag["counter_total_candidate_kwh"] = round(sum(
-                        max(0.0, self._num(v)) for v in counter_rows.values()), 3)
-                    # Both hourly Recorder statistics carry the UTC start
-                    # of their interval. Their timestamps must match directly.
-                    # Never choose a shift by maximizing attribution acceptance:
-                    # that is circular evidence and can misassign energy.
-                    offset = 0
-                    counter_diag["alignment_offset_hours"] = 0
-                    counter_diag["alignment_method"] = "hourly_statistics_interval_start"
-                    counter_diag["alignment_scores"] = {}
-                    for stamp, delta in sorted(counter_rows.items()):
-                        hour = dt_util.parse_datetime(stamp)
-                        if hour is None or dt_util.as_utc(hour) < dt_util.as_utc(start):
-                            continue
-                        source_stamp = (dt_util.as_utc(hour) +
-                                        timedelta(hours=offset)).isoformat()
-                        if source_stamp not in source_hours:
-                            continue
-                        counter_diag["matched_source_buckets"] += 1
-                        # Require measured home demand, solar, battery and
-                        # grid source series at the same UTC hour. Missing
-                        # evidence leaves the counter delta as unknown.
-                        required = [source_series.get(name, {}) for name in
-                                    ("house", "solar", "battery_discharge", "grid_import")]
-                        if not all(source_stamp in series for series in required):
-                            continue
-                        counter_diag["complete_source_buckets"] += 1
-                        house_w = self._num(source_series["house"][source_stamp])
-                        solar_w = self._num(source_series["solar"][source_stamp])
-                        wind_w = self._num(source_series.get("wind", {}).get(source_stamp))
-                        generator_w = self._num(source_series.get("generator", {}).get(source_stamp))
-                        battery_w = self._num(source_series["battery_discharge"][source_stamp])
-                        grid_w = self._num(source_series["grid_import"][source_stamp])
-                        export_w = self._num(source_series.get("grid_export", {}).get(source_stamp))
-                        charge_w = self._num(source_series.get("battery_charge", {}).get(source_stamp))
-                        if house_w <= 0:
-                            counter_diag["rejected_no_house_hours"] += 1
-                            continue
-                        generation = solar_w + wind_w + generator_w
-                        local_home = min(house_w, max(0.0, generation - export_w - charge_w))
-                        battery_home = min(max(0.0, house_w - local_home), battery_w)
-                        grid_home = min(max(0.0, house_w - local_home - battery_home), grid_w)
-                        supply = local_home + battery_home + grid_home
-                        # The current source mix is a proportional estimate,
-                        # not a direct measurement of the charger's supply.
-                        # Reject hours where a complete house/source balance
-                        # cannot be established, or the charger's counter
-                        # increase exceeds the whole home's hourly demand.
-                        low_supply = supply <= 0 or supply < house_w * 0.8
-                        high_supply = supply > house_w * 1.2
-                        # EV charging can be excluded from the HA "house"
-                        # measurement. Do not compare it to house alone as a
-                        # physical limit. Instead require the independently
-                        # metered site sources to cover the EV's energy.
-                        # If they do not, leave that hour unknown.
-                        ev_exceeds_house = delta > house_w / 1000.0 * 1.05
-                        site_supply_w = max(0.0, generation - export_w - charge_w) + battery_w + grid_w
-                        ev_exceeds_site_supply = delta > site_supply_w / 1000.0 * 1.05
-                        if low_supply or high_supply or ev_exceeds_site_supply:
-                            counter_diag["rejected_source_balance_hours"] += 1
-                            counter_diag["rejected_counter_kwh"] += delta
-                            counter_diag["rejected_supply_balance"] += int(low_supply or high_supply)
-                            counter_diag["rejected_ev_exceeds_house"] += int(ev_exceeds_house)
-                            counter_diag["rejected_ev_exceeds_site_supply"] += int(ev_exceeds_site_supply)
-                            counter_diag["rejected_house_excluded_ev_possible"] += int(ev_exceeds_house)
-                            counter_diag["rejected_hours"].append({
-                                "utc_hour": stamp, "source_utc_hour": source_stamp,
-                                "ev_kwh": round(delta, 3),
-                                "house_kwh": round(house_w / 1000.0, 3),
-                                "supply_kwh": round(supply / 1000.0, 3),
-                                "low_supply": low_supply,
-                                "high_supply": high_supply,
-                                "ev_exceeds_house": ev_exceeds_house,
-                                "site_supply_kwh": round(site_supply_w / 1000.0, 3),
-                                "ev_exceeds_site_supply": ev_exceeds_site_supply,
-                            })
-                            continue
-                        if ev_exceeds_house:
-                            # The house-only proportional mix cannot establish
-                            # a source split for EV charging outside that boundary.
-                            counter_diag["rejected_counter_kwh"] += delta
-                            counter_diag["rejected_house_excluded_ev_possible"] += 1
-                            counter_diag["rejected_hours"].append({
-                                "utc_hour": stamp, "source_utc_hour": source_stamp, "ev_kwh": round(delta, 3),
-                                "house_kwh": round(house_w / 1000.0, 3),
-                                "site_supply_kwh": round(site_supply_w / 1000.0, 3),
-                                "reason": "EV outside measured house boundary; source split not identifiable",
-                            })
-                            continue
-                        solar_share = local_home * solar_w / generation if generation > 0 else 0.0
-                        wind_share = local_home * wind_w / generation if generation > 0 else 0.0
-                        generator_share = local_home * generator_w / generation if generation > 0 else 0.0
-                        remaining_kwh = max(0.0, authoritative -
-                            (solar_e + wind_e + generator_e + battery_e + grid_e))
-                        amount = min(delta, remaining_kwh)
-                        if amount <= 0:
-                            break
-                        counter_diag["source_balance_accepted_hours"] += 1
-                        counter_diag["accepted_counter_kwh"] += amount
-                        solar_e += amount * solar_share / supply
-                        wind_e += amount * wind_share / supply
-                        generator_e += amount * generator_share / supply
-                        battery_e += amount * battery_home / supply
-                        grid_e += amount * grid_home / supply
-                    if solar_e + wind_e + generator_e + battery_e + grid_e > 0:
-                        quality = "Hourly counter statistics · proportional source estimate"
-                        fallback_reason = "Hourly counter deltas and whole-home sources support a proportional estimate; not directly metered at charger"
-                unknown_e = max(0.0, authoritative - solar_e - wind_e - generator_e - battery_e - grid_e)
-                counter_diag["rejected_counter_kwh"] = round(
-                    counter_diag.get("rejected_counter_kwh", 0.0), 3)
-                counter_diag["accepted_counter_kwh"] = round(
-                    counter_diag.get("accepted_counter_kwh", 0.0), 3)
-                counter_diag["attributed_solar_kwh"] = round(solar_e, 3)
-                counter_diag["attributed_battery_kwh"] = round(battery_e, 3)
-                counter_diag["attributed_grid_kwh"] = round(grid_e, 3)
-                counter_diag["remaining_unknown_kwh"] = round(unknown_e, 3)
-                total = solar_e + wind_e + generator_e + battery_e + grid_e + unknown_e
-                if total > 0 and authoritative > 0:
-                    correction = authoritative / total
-                    solar_e *= correction; wind_e *= correction; generator_e *= correction; battery_e *= correction; grid_e *= correction; unknown_e *= correction
-                reconciled_total = solar_e + wind_e + generator_e + battery_e + grid_e + unknown_e
-                reconciliation_delta = authoritative - reconciled_total
-                percent_total = (
-                    (100 * unknown_e / authoritative)
-                    + (100 * solar_e / authoritative)
-                    + (100 * wind_e / authoritative)
-                    + (100 * generator_e / authoritative)
-                    + (100 * battery_e / authoritative)
-                    + (100 * grid_e / authoritative)
-                ) if authoritative else 0.0
-                reconciliation_status = (
-                    "Balanced"
-                    if abs(reconciliation_delta) <= max(0.005, authoritative * 0.002)
-                    else "Review"
-                )
-                per_device[did]["periods"][period_name] = {
-                    "energy_kwh": round(authoritative, 3),
-                    "solar_kwh": round(solar_e, 3),
-                    "wind_kwh": round(wind_e, 3),
-                    "generator_kwh": round(generator_e, 3),
-                    "local_generation_kwh": round(solar_e + wind_e + generator_e, 3),
-                    "battery_kwh": round(battery_e, 3),
-                    "grid_kwh": round(grid_e, 3),
-                    "unknown_source_kwh": round(unknown_e, 3),
-                    "source_mix_verified": used > 0 and integrated > 0,
-                    "solar_percent": round(100 * solar_e / authoritative, 1) if authoritative else 0.0,
-                    "wind_percent": round(100 * wind_e / authoritative, 1) if authoritative else 0.0,
-                    "generator_percent": round(100 * generator_e / authoritative, 1) if authoritative else 0.0,
-                    "local_generation_percent": round(100 * (solar_e + wind_e + generator_e) / authoritative, 1) if authoritative else 0.0,
-                    "battery_percent": round(100 * battery_e / authoritative, 1) if authoritative else 0.0,
-                    "grid_percent": round(100 * grid_e / authoritative, 1) if authoritative else 0.0,
-                    "attribution_percent_total": round(percent_total, 1),
-                    "reconciliation_delta_kwh": round(reconciliation_delta, 4),
-                    "reconciliation_status": reconciliation_status,
-                    "quality": quality,
-                    "fallback_reason": fallback_reason,
-                    "sample_count": used,
-                    "power_entity": device.get("power_entity"),
-                    "energy_entity": device.get("energy_entity"),
-                    "history_diagnostics": power_diag,
-                }
-            # Final aggregate reconciliation remains as a safety net for rounding
-            # or periods where house history is incomplete. Normal overlap handling
-            # now occurs above at each aligned timestamp before integration.
-            house_series = source_series.get("house", {})
-            house_integrated = sum(max(0.0, self._num(v)) * seconds / 3_600_000.0 for v in house_series.values())
-            period_rows = [per_device[str(d.get("id"))]["periods"].get(period_name, {}) for d in devices]
-            registered_integrated = sum(self._num(r.get("energy_kwh")) for r in period_rows)
-            aggregate_scale = 1.0
-            aggregate_reconciled = False
-            if house_integrated > 0 and registered_integrated > house_integrated:
-                aggregate_scale = house_integrated / registered_integrated
-                aggregate_reconciled = True
-                for row in period_rows:
-                    for key in ("energy_kwh", "solar_kwh", "wind_kwh", "generator_kwh",
-                                "local_generation_kwh", "battery_kwh", "grid_kwh", "unknown_source_kwh"):
-                        row[key] = round(self._num(row.get(key)) * aggregate_scale, 3)
-                    energy = self._num(row.get("energy_kwh"))
-                    solar = self._num(row.get("solar_kwh")); wind = self._num(row.get("wind_kwh"))
-                    gen = self._num(row.get("generator_kwh")); batt = self._num(row.get("battery_kwh"))
-                    grid = self._num(row.get("grid_kwh"))
-                    unknown = self._num(row.get("unknown_source_kwh"))
-                    row["solar_percent"] = round(100 * solar / energy, 1) if energy else 0.0
-                    row["wind_percent"] = round(100 * wind / energy, 1) if energy else 0.0
-                    row["generator_percent"] = round(100 * gen / energy, 1) if energy else 0.0
-                    row["local_generation_percent"] = round(100 * (solar + wind + gen) / energy, 1) if energy else 0.0
-                    row["battery_percent"] = round(100 * batt / energy, 1) if energy else 0.0
-                    row["grid_percent"] = round(100 * grid / energy, 1) if energy else 0.0
-                    row["reconciliation_delta_kwh"] = round(energy - (solar + wind + gen + batt + grid + unknown), 4)
-                    row["reconciliation_status"] = "Balanced"
-                    row["aggregate_reconciled"] = True
-                    row["aggregate_scale"] = round(aggregate_scale, 6)
-                    if row.get("source_mix_verified"):
-                        row["quality"] = "Measured power history · whole-home reconciled"
-                _LOGGER.info(
-                    "DEA %s safety reconciliation: registered-load aggregate %.3f kWh exceeded same-window house %.3f kWh; reconciled by %.6f",
-                    period_name, registered_integrated, house_integrated, aggregate_scale,
-                )
-
-            period_payload[period_name] = {
-                "status": "Ready" if measured_count else "Estimated",
-                "resolution": resolution, "measured_devices": measured_count,
-                "device_count": len(devices), "start": start.isoformat(), "end": now.isoformat(),
-                "house_integrated_kwh": round(house_integrated, 3),
-                "registered_before_reconciliation_kwh": round(registered_integrated, 3),
-                "registered_after_reconciliation_kwh": round(sum(self._num(r.get("energy_kwh")) for r in period_rows), 3),
-                "aggregate_reconciled": aggregate_reconciled,
-                "aggregate_scale": round(aggregate_scale, 6),
-                "timestamp_overlap_samples": overlap_sample_count,
-                "minimum_timestamp_scale": round(min_registered_scale, 6),
-                "source_diagnostics": {name: history_diagnostics.get(entity, {}) for name, entity in sources.items() if entity},
-            }
-
-        # Total deliberately uses a transparent period estimate. Year is now
-        # retained from the measured hourly-statistics path above so it follows
-        # the same canonical year boundary/evidence authority as Month/Week.
-        for device in devices:
-            did = str(device.get("id"))
-            today_mix = per_device[did]["periods"].get("month") or per_device[did]["periods"].get("week") or {}
-            shares = [self._num(today_mix.get(k)) for k in ("solar_percent", "wind_percent", "generator_percent", "battery_percent", "grid_percent")]
-            source_mix_known = sum(shares) > 0 and any(
-                self._num(today_mix.get(k)) > 0
-                for k in ("solar_kwh", "wind_kwh", "generator_kwh", "battery_kwh", "grid_kwh")
-            )
-            denom = sum(shares) or 100.0
-            for pname in ("total",):
-                energy = self._period_energy(device, pname)
-                solar_e = energy * shares[0] / denom
-                wind_e = energy * shares[1] / denom
-                generator_e = energy * shares[2] / denom
-                battery_e = energy * shares[3] / denom
-                grid_e = max(0.0, energy - solar_e - wind_e - generator_e - battery_e) if source_mix_known else 0.0
-                unknown_e = max(0.0, energy - solar_e - wind_e - generator_e - battery_e - grid_e)
-                per_device[did]["periods"][pname] = {
-                    "energy_kwh": round(energy, 3), "solar_kwh": round(solar_e, 3),
-                    "wind_kwh": round(wind_e, 3), "generator_kwh": round(generator_e, 3),
-                    "local_generation_kwh": round(solar_e + wind_e + generator_e, 3),
-                    "battery_kwh": round(battery_e, 3), "grid_kwh": round(grid_e, 3),
-                    "unknown_source_kwh": round(unknown_e, 3),
-                    "source_mix_verified": source_mix_known,
-                    "solar_percent": round(100*solar_e/energy,1) if energy else 0.0,
-                    "wind_percent": round(100*wind_e/energy,1) if energy else 0.0,
-                    "generator_percent": round(100*generator_e/energy,1) if energy else 0.0,
-                    "local_generation_percent": round(100*(solar_e+wind_e+generator_e)/energy,1) if energy else 0.0,
-                    "battery_percent": round(100*battery_e/energy,1) if energy else 0.0,
-                    "grid_percent": round(100*grid_e/energy,1) if energy else 0.0,
-                    "attribution_percent_total": round(
-                        (100*unknown_e/energy if energy else 0.0)
-                        +(100*solar_e/energy if energy else 0.0)
-                        +(100*wind_e/energy if energy else 0.0)
-                        +(100*generator_e/energy if energy else 0.0)
-                        +(100*battery_e/energy if energy else 0.0)
-                        +(100*grid_e/energy if energy else 0.0), 1
-                    ),
-                    "reconciliation_delta_kwh": round(energy-(solar_e+wind_e+generator_e+battery_e+grid_e+unknown_e), 4),
-                    "reconciliation_status": "Balanced",
-                    "quality": "Estimated period allocation" if source_mix_known else "Source unverified",
-                    "fallback_reason": "No measured month/week source mix" if not source_mix_known else "Historical source mix extrapolated",
-                    "sample_count": 0,
-                    "power_entity": device.get("power_entity"), "energy_entity": device.get("energy_entity"),
-                }
-
         payload_devices = list(per_device.values())
         self.last = {
             "status": "Ready" if payload_devices else "Waiting",
             "engine": "Device Energy Attribution Engine", "version": "1.17",
             "generated_at": now.isoformat(), "devices": payload_devices,
             "periods": period_payload,
-            "method": "Today uses detailed Recorder power history; Week/Month/Year use Home Assistant hourly mean power statistics. Registered-device power is reconciled to measured whole-home demand before source allocation.",
-            "principle": "Every device kWh is attributed once across solar, wind, generator, battery and grid; local generation remains source-preserving.",
+            "accounting_start": periods["total"].as_dict()["start"],
+            "period_authority": {name: window.as_dict() for name, window in periods.items()},
+            "method": "All periods share the same complete UTC hourly Recorder observations. Metered totals remain separate from proportional source estimates.",
+            "principle": "Unallocated energy stays unknown. Battery discharge is distinct from solar; charging origin is not inferred.",
             "registry_diagnostics": {
                 "registered_total": len(registry_devices),
                 "registered_with_power_entity": len(registry_with_power),
@@ -1142,9 +763,254 @@ class DeviceEnergyAttributionEngine:
             "safety": "Read-only. Recommendation-only mode; no device control.",
         }
         import time
+        self._pricing_snapshot = tariffs
         self._last_refresh_monotonic = time.monotonic()
         self.event_bus.publish("DeviceEnergyAttributionUpdated", "DeviceEnergyAttributionEngine", {"device_count": len(payload_devices)})
         return self.last
+
+    def _allocate_periods(self, devices, sources, powers, diagnostics, counters,
+                          counter_diagnostics, periods, now, tariff_config=None, recorder_days=None,
+                          site_meter_rows=None, gross_exclusions=frozenset(), other_generation=False):
+        """Reconcile in memory on an executor; publish only the compact result."""
+        period_payload = {}
+        per_device = {str(d["id"]): {"id": d["id"], "name": d.get("name"), "periods": {}} for d in devices}
+        keys = ("solar", "wind", "generator", "battery", "grid")
+        boundaries = {name: dt_util.as_utc(window.start).isoformat() if window.start else None
+                      for name, window in periods.items()}
+        ends = {name: dt_util.as_utc(window.end).replace(minute=0, second=0, microsecond=0).isoformat()
+                for name, window in periods.items()}
+        end = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0).isoformat()
+        rate_for, tariff_reason = device_import_pricer(tariff_config or {}, now)
+        source_series = {name: powers.get(entity, {}) for name, entity in sources.items() if entity}
+        registered = {}
+        used_entities = set()
+        for device in devices:
+            did = str(device["id"])
+            entity_ids = {device.get("power_entity"), device.get("energy_entity")} - {None, ""}
+            if did in registered or used_entities.intersection(entity_ids):
+                continue
+            registered[did] = device
+            used_entities.update(entity_ids)
+        attribution = {
+            did: {name: dict.fromkeys(keys, 0.0) for name in periods} for did in registered
+        }
+        consumed = {did: dict.fromkeys(periods, 0.0) for did in registered}
+        sample_counts = {did: dict.fromkeys(periods, 0) for did in registered}
+        allocation_hours = {did: dict.fromkeys(periods, 0) for did in registered}
+        counter_series = {did: counters.get(device.get("energy_entity"), {}) for did, device in registered.items()}
+        power_series = {did: powers.get(device.get("power_entity"), {}) for did, device in registered.items()}
+        timestamps = set().union(*(set(series) for series in (*counter_series.values(), *power_series.values())))
+        priced = {did: {name: [0.0, 0.0] for name in periods} for did in registered}
+        gross = {did: {name: [0.0, 0.0] for name in periods} for did in registered}
+        components = {did: {name: {} for name in periods} for did in registered}
+        estimated_hours = {did: dict.fromkeys(periods, 0) for did in registered}
+        gross_outcomes = {did: {name: Counter() for name in periods} for did in registered}
+        site_rows = {row["start"]: row for row in site_meter_rows or ()}
+        for stamp in sorted(timestamps):
+            if stamp >= end:
+                continue
+            names = [name for name, boundary in boundaries.items() if stamp < ends[name] and (not boundary or stamp >= boundary)]
+            amounts = {}
+            for did in registered:
+                value = counter_series[did].get(stamp)
+                if value is None:
+                    value = power_series[did].get(stamp)
+                    value = value / 1000 if value is not None else None
+                if value is not None:
+                    amounts[did] = value
+                    for name in names:
+                        consumed[did][name] += value
+                        sample_counts[did][name] += 1
+
+            rate = rate_for(datetime.fromisoformat(stamp))
+            mix = self._household_source_mix(source_series, stamp)
+            device_total = sum(amounts.values())
+            if device_total > 0:
+                meter = {key: value for key, value in site_rows.get(stamp, {}).items() if key not in gross_exclusions}
+                pv, discharge, imported, house, exported, charge = (
+                    energy_value(meter.get(key)) for key in
+                    ("solar_energy_kwh", "battery_discharge_energy_kwh", "grid_import_energy_kwh",
+                     "house_energy_kwh", "grid_export_energy_kwh", "battery_charge_energy_kwh")
+                )
+                solar, battery = qualified_gross_flows(meter)
+                balanced = (None not in (pv, discharge, imported, house, exported, charge)
+                            and abs(pv + discharge + imported - house - exported - charge) <= 1e-8)
+                exclusive = bool(balanced and house and (solar == house or battery == house))
+                supply = sum(mix.values()) if mix else 0
+                measured_total = sum(series.get(stamp, 0) for series in counter_series.values())
+                for did, value in amounts.items():
+                    if value <= 0:
+                        continue
+                    solar_local = battery_local = None
+                    if rate is None:
+                        reason = "No valid hourly import tariff"
+                    elif other_generation:
+                        reason = "Alternate generation prevents source verification"
+                    elif not house or (solar is None and battery is None):
+                        reason = "Qualified site solar or battery delivery is missing"
+                    elif exclusive:
+                        if measured_total > house:
+                            reason = "Device counters exceed measured household demand"
+                        elif stamp not in counter_series[did]:
+                            reason = "Exclusive-source hour lacks a device counter"
+                        else:
+                            solar_local, battery_local = (value, 0.0) if solar == house else (0.0, value)
+                            reason = "Exclusive source with measured device energy"
+                    elif not mix or not supply or device_total > supply * 1.05 or device_total > house:
+                        reason = "Synchronized proportional source allocation is unavailable or over budget"
+                    else:
+                        fraction = value / max(device_total, supply, house)
+                        solar_local = fraction * min(mix["solar"], solar) if solar is not None else None
+                        battery_local = fraction * min(mix["battery"], battery) if battery is not None else None
+                        reason = ("Site-capped proportional estimate" if solar_local or battery_local else
+                                  "No overlap between attributed and qualified local energy")
+                    local = (solar_local or 0.0) + (battery_local or 0.0)
+                    for name in names:
+                        for component, amount in (("solar", solar_local), ("battery", battery_local)):
+                            if amount is not None:
+                                totals = components[did][name].setdefault(component, [0.0, 0.0])
+                                totals[0] += amount
+                                totals[1] += amount * rate
+                        gross_outcomes[did][name][reason] += 1
+                        if local:
+                            gross[did][name][0] += local
+                            gross[did][name][1] += local * rate
+                            if not exclusive:
+                                estimated_hours[did][name] += 1
+
+            if not mix or device_total <= 0:
+                continue
+            supply = sum(mix.values())
+            if supply <= 0 or device_total > supply * 1.05:
+                continue
+            for did, value in amounts.items():
+                fraction = min(value / max(device_total, supply), 1)
+                for name in names:
+                    if value > 0:
+                        allocation_hours[did][name] += 1
+                    for key in keys:
+                        attribution[did][name][key] += fraction * mix[key]
+                    if rate is not None:
+                        grid = fraction * mix["grid"]
+                        priced[did][name][0] += grid
+                        priced[did][name][1] += grid * rate
+
+        billing_totals = {}
+        for did, device in registered.items():
+            days = (recorder_days or {}).get(device.get("energy_entity"), {})
+            billing_totals[did] = dict(device.get("_billing_meter") or {})
+            bounds = [(name, window.start.date().isoformat(), window.end.date().isoformat(), window.end == now)
+                      for name, window in periods.items() if name.startswith("billing:")]
+            for day, raw in days.items():
+                value = energy_value(raw)
+                if value is None:
+                    continue
+                for name, start_day, end_day, current in bounds:
+                    if start_day <= day and (day < end_day or (current and day == end_day)):
+                        billing_totals[did][name] = billing_totals[did].get(name, 0.0) + value
+
+        unique_devices = {**{str(device["id"]): device for device in devices}, **registered}
+        for name, window in periods.items():
+            period_components = {"solar": [], "battery": [], "local": []}
+            for did, device in unique_devices.items():
+                counts = sample_counts.get(did, {}).get(name, 0)
+                meter = self._period_energy(device, name) if did in registered else None
+                if name.startswith("billing:"):
+                    meter = billing_totals.get(did, {}).get(name)
+                if name == "total" and device.get("total_method") == "meter_lifetime_total" and window.start:
+                    # A lifetime reading cannot establish an epoch-bounded total.
+                    meter = None
+                observed = consumed.get(did, {}).get(name, 0.0) if counts else None
+                energy = meter if meter is not None else observed
+                sources_kwh = attribution.get(did, {}).get(name, dict.fromkeys(keys, 0.0))
+                allocated = sum(sources_kwh.values())
+                # Conflicting sources or interval estimates cannot overwrite the
+                # device total. Suppress the uncertain allocation.
+                priced_kwh, subtotal = priced.get(did, {}).get(name, (0.0, 0.0))
+                allocation_valid = energy is not None and allocated <= energy + 0.003
+                if not allocation_valid:
+                    priced_kwh = subtotal = 0.0
+                    sources_kwh = dict.fromkeys(keys, 0.0)
+                    allocated = 0.0
+                unknown = max(0.0, energy - allocated) if energy is not None else None
+                complete_meter = meter is not None
+                if complete_meter and name != "today" and recorder_days is not None:
+                    start = window.start
+                    days = recorder_days.get(device.get("energy_entity"), {})
+                    day_count = (window.end.date() - start.date()).days if start else 0
+                    complete_meter = bool(start and days and all(
+                        energy_value(days.get((start.date() + timedelta(days=offset)).isoformat())) is not None
+                        for offset in range(day_count + (window.end == now))
+                    ))
+                finance = device_grid_finance(energy, sources_kwh["grid"], unknown, priced_kwh, subtotal, complete_meter, tariff_reason)
+                gross_kwh, gross_value = gross.get(did, {}).get(name, (0.0, 0.0))
+                has_gross = energy is not None and 0 < gross_kwh <= energy + 1e-8
+                outcomes = gross_outcomes.get(did, {}).get(name, Counter())
+                proportional = estimated_hours.get(did, {}).get(name, 0) > 0
+                if has_gross:
+                    gross_reason = "Site-capped proportional estimate" if proportional else "Exclusive source with measured device energy"
+                elif gross_kwh:
+                    gross_reason = "Covered local energy exceeds the available period device total"
+                else:
+                    gross_reason = outcomes.most_common(1)[0][0] if outcomes else "No completed device consumption intervals"
+                finance.update(
+                    covered_gross_avoided_import_value=round(gross_value, 4) if has_gross else None,
+                    covered_gross_avoided_import_kwh=round(gross_kwh, 4) if has_gross else None,
+                    gross_coverage_reason=gross_reason,
+                    gross_interval_outcomes=dict(outcomes),
+                )
+                for component in ("solar", "battery"):
+                    evidence = components.get(did, {}).get(name, {}).get(component)
+                    available = evidence is not None and energy is not None and gross_kwh <= energy + 1e-8
+                    kwh, value = evidence if available else (None, None)
+                    finance[f"covered_{component}_avoided_import_value"] = round(value, 4) if available else None
+                    finance[f"covered_{component}_avoided_import_kwh"] = round(kwh, 4) if available else None
+                    if available:
+                        period_components[component].append(value)
+                if has_gross:
+                    period_components["local"].append(gross_value)
+                elif energy is not None and all(finance[f"covered_{source}_avoided_import_value"] == 0
+                                                 for source in ("solar", "battery")):
+                    period_components["local"].append(0.0)
+                row = {
+                    "finance": finance,
+                    "energy_kwh": round(energy, 3) if energy is not None else None,
+                    "energy_coverage": "period_total" if meter is not None else "observed_intervals" if counts else "unavailable",
+                    "unknown_source_kwh": round(unknown, 3) if unknown is not None else None,
+                    "allocation_complete": unknown is not None and unknown <= 1e-9,
+                    "period_start": window.as_dict()["start"],
+                    "source_mix_verified": False,
+                    "source_evidence": {
+                        key: bool(did in registered and allocation_valid and (
+                            energy == 0 or (allocation_hours[did][name] and channel in source_series)
+                        ))
+                        for key, channel in (("solar", "solar"), ("battery", "battery_discharge"), ("grid", "grid_import"))
+                    },
+                    "quality": "Proportional hourly estimate" if allocated else "Source unverified",
+                    "attribution_percent_total": round(100 * allocated / energy, 1) if energy else None,
+                    "reconciliation_status": "Unavailable" if energy is None else "Balanced",
+                    "reconciliation_delta_kwh": 0.0 if energy is not None else None,
+                    "fallback_reason": "Duplicate device meter mapping" if did not in registered else
+                                       "Historical source coverage incomplete" if unknown or energy is None else None,
+                    "sample_count": counts,
+                    "power_entity": device.get("power_entity"),
+                    "energy_entity": device.get("energy_entity"),
+                    "history_diagnostics": diagnostics.get(device.get("power_entity"), {}),
+                    "counter_diagnostics": counter_diagnostics.get(device.get("energy_entity"), {}),
+                }
+                for key, value in sources_kwh.items():
+                    row[f"{key}_kwh"] = round(value, 3)
+                    row[f"{key}_percent"] = round(100 * value / energy, 1) if energy else None
+                row["local_generation_kwh"] = round(sum(sources_kwh[k] for k in ("solar", "wind", "generator")), 3)
+                row["local_generation_percent"] = round(100 * row["local_generation_kwh"] / energy, 1) if energy else None
+                per_device[did]["periods"][name] = row
+            period_payload[name] = {"status": "Ready" if devices else "Waiting", "resolution": "hourly_statistics",
+                                    "start": window.start.isoformat() if window.start else None,
+                                    "end": now.isoformat(), "device_count": len(devices),
+                                    "finance": {f"covered_{source}_avoided_import_value": round(sum(values), 4) if values else None
+                                                for source, values in period_components.items()}}
+
+        return per_device, period_payload
 
     def recorder_summary(self) -> dict[str, Any]:
         """Return compact Recorder-safe metadata; detailed rows stay in memory."""

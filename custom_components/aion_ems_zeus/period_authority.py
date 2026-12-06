@@ -5,11 +5,13 @@ reconstructing Today / Week / Month / Year windows.
 """
 from __future__ import annotations
 
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
 _TRUSTED_DATA_EPOCH: datetime | None = None
+_ACCOUNTING_ANNIVERSARY: tuple[int, int] | None = None
 
 from homeassistant.util import dt as dt_util
 
@@ -37,7 +39,8 @@ def configure_data_epoch(value: str | datetime | None) -> datetime | None:
     boundary lets every accounting engine consume the same epoch without
     independently reading storage. Home Assistant Recorder history is untouched.
     """
-    global _TRUSTED_DATA_EPOCH
+    global _TRUSTED_DATA_EPOCH, _ACCOUNTING_ANNIVERSARY
+    _ACCOUNTING_ANNIVERSARY = None
     if value in (None, ""):
         _TRUSTED_DATA_EPOCH = None
         return None
@@ -54,6 +57,30 @@ def configure_data_epoch(value: str | datetime | None) -> datetime | None:
         parsed = parsed.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
     _TRUSTED_DATA_EPOCH = dt_util.as_local(parsed)
     return _TRUSTED_DATA_EPOCH
+
+
+def configure_accounting_periods(settings: dict[str, Any]) -> None:
+    """Use existing persisted settings for the billing cycle and trusted cutoff."""
+    global _ACCOUNTING_ANNIVERSARY
+    epoch = configure_data_epoch(settings.get("data_epoch"))
+    try:
+        month = int(settings.get("accounting_year_start_month") or (epoch.month if epoch else 1))
+        day = int(settings.get("accounting_year_start_day") or (epoch.day if epoch else 1))
+        date(2000, month, day)
+    except (TypeError, ValueError):
+        _ACCOUNTING_ANNIVERSARY = None
+    else:
+        _ACCOUNTING_ANNIVERSARY = month, day
+
+
+def accounting_year_start(day: date) -> date:
+    epoch = trusted_data_epoch()
+    month, start_day = _ACCOUNTING_ANNIVERSARY or ((epoch.month, epoch.day) if epoch else (1, 1))
+    candidate = date(day.year, month, min(start_day, monthrange(day.year, month)[1]))
+    if candidate > day:
+        year = day.year - 1
+        candidate = date(year, month, min(start_day, monthrange(year, month)[1]))
+    return candidate
 
 
 def trusted_data_epoch() -> datetime | None:
@@ -79,7 +106,7 @@ def canonical_period_start(name: str, now: datetime | None = None) -> datetime |
     if name == "month":
         return _apply_epoch(dt_util.start_of_local_day(now.replace(day=1)))
     if name == "year":
-        return _apply_epoch(dt_util.start_of_local_day(now.replace(month=1, day=1)))
+        return _apply_epoch(dt_util.start_of_local_day(accounting_year_start(now.date())))
     if name == "total":
         return trusted_data_epoch()
     raise ValueError(f"Unsupported canonical period: {name}")
@@ -92,7 +119,7 @@ def canonical_period_window(name: str, now: datetime | None = None) -> PeriodWin
         "today": "local midnight -> now",
         "week": "local Monday 00:00 -> now",
         "month": "local first day of month 00:00 -> now",
-        "year": "local January 1 00:00 -> now",
+        "year": "local accounting-year start -> now",
         "total": "trusted Zeus dataset start -> now",
     }
     return PeriodWindow(name, canonical_period_start(name, now), now, definitions[name])
@@ -115,9 +142,9 @@ def date_in_period(day: date, name: str, today: date) -> bool:
     if name == "week":
         return today - timedelta(days=today.weekday()) <= day <= today
     if name == "month":
-        return day.year == today.year and day.month == today.month
+        return accounting_year_start(today) <= day <= today and day.month == today.month
     if name == "year":
-        return day.year == today.year
+        return accounting_year_start(today) <= day <= today
     if name == "total":
         return day <= today
     raise ValueError(f"Unsupported canonical period: {name}")

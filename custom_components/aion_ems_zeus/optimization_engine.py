@@ -194,8 +194,8 @@ class OptimizationIntelligenceEngine:
         self_consumption=(local_use/solar*100.0) if solar>0 else None
         self_sufficiency=(max(0.0,home-imp)/home*100.0) if home>0 else None
 
-        import_cost=(imp*import_tariff) if import_tariff is not None else None
-        export_value=(exp*export_tariff) if export_tariff is not None else None
+        import_cost=(imp*import_tariff) if import_tariff is not None and forecast_import is not None else None
+        export_value=(exp*export_tariff) if export_tariff is not None and forecast_export is not None else None
         net_grid_cost=(import_cost-export_value) if import_cost is not None and export_value is not None else None
 
         if strategy=="lowest_cost":
@@ -326,7 +326,7 @@ class OptimizationIntelligenceEngine:
             reduced_export=min(base_export_kwh,solar_capture)
             cost_delta=None
             if import_tariff is not None and export_tariff is not None:
-                cost_delta=extra_import*import_tariff-reduced_export*export_tariff
+                cost_delta=extra_import*import_tariff+reduced_export*export_tariff
             candidates.append({
                 "start":start.isoformat(),
                 "end":end.isoformat(),
@@ -555,8 +555,9 @@ class OptimizationIntelligenceEngine:
 
         finance_configured = bool(finance.get("configured"))
         currency = str(finance.get("currency") or scheduler.get("currency") or battery.get("currency") or "CHF").upper()[:4]
-        import_tariff = self._number(finance.get("import_tariff")) if finance_configured else None
-        export_tariff = self._number(finance.get("export_tariff")) if finance_configured else None
+        from .finance_evidence import fixed_projection_rates
+
+        import_tariff, export_tariff = fixed_projection_rates(finance)
 
         forecast_ready = str(forecast.get("status") or "").lower() == "ready"
         forecast_confidence = self._number(forecast.get("confidence"))

@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .period_authority import accounting_year_start, canonical_period_windows
 from homeassistant.util import dt as dt_util
 
 from .flow_access import flow_soc
@@ -249,7 +250,10 @@ class DataConsistencyEngine:
         # Calendar periods are nested.  A shorter current period must not exceed
         # the containing longer period (within a small recorder/rounding tolerance).
         nested = [("today", "week"), ("week", "month"), ("month", "year")]
+        windows = canonical_period_windows()
         for shorter, longer in nested:
+            if windows[shorter].start < windows[longer].start:
+                continue
             sv = self._number((analytics_periods.get(shorter) or {}).get("house_energy_kwh"))
             lv = self._number((analytics_periods.get(longer) or {}).get("house_energy_kwh"))
             if sv is not None and lv is not None:
@@ -261,23 +265,24 @@ class DataConsistencyEngine:
         finance = self._summary(getattr(self.core, "finance", None))
         finance_checks: list[dict[str, Any]] = []
         finance_issues: list[dict[str, Any]] = []
-        if bool(finance.get("configured")):
-            import_rate = self._number(finance.get("import_tariff")) or 0.0
-            export_rate = self._number(finance.get("export_tariff")) or 0.0
-            direct = self._number(finance.get("direct_solar_to_home_kwh")) or 0.0
-            battery = self._number(finance.get("battery_support_to_home_kwh")) or 0.0
-            imported = self._number(finance.get("grid_import_kwh")) or 0.0
-            exported = self._number(finance.get("grid_export_kwh")) or 0.0
+        if bool(finance.get("configured")) and finance.get("tariff_mode") == "fixed":
+            evidence = (finance.get("finance_period_values") or {}).get("today") or {}
+            import_rate = self._number(finance.get("import_tariff"))
+            export_rate = self._number(finance.get("export_tariff"))
+            direct = self._number(evidence.get("direct_solar_kwh"))
+            battery = self._number(evidence.get("battery_support_kwh"))
+            imported = self._number(evidence.get("grid_import_kwh"))
+            exported = self._number(evidence.get("grid_export_kwh"))
+            value = lambda energy, rate: energy * rate if energy is not None and rate is not None else None
             expected = {
-                "solar_value_today": direct * import_rate,
-                "battery_support_value_today": battery * import_rate,
-                "avoided_import_value_today": (direct + battery) * import_rate,
-                "grid_cost_today": imported * import_rate,
-                "export_revenue_today": exported * export_rate,
+                "solar_value_today": value(direct, import_rate),
+                "battery_support_value_today": value(battery, import_rate),
+                "grid_cost_today": value(imported, import_rate),
+                "export_revenue_today": value(exported, export_rate),
             }
             for key, target in expected.items():
                 actual = self._number(finance.get(key))
-                if actual is None:
+                if actual is None or target is None:
                     continue
                 passed = abs(actual - target) <= 0.02
                 item = {"check": key, "actual": round(actual, 4), "expected": round(target, 4), "passed": passed}
@@ -297,7 +302,7 @@ class DataConsistencyEngine:
             "today": dt_util.start_of_local_day(now_local),
             "week": dt_util.start_of_local_day(now_local - timedelta(days=now_local.weekday())),
             "month": dt_util.start_of_local_day(now_local.replace(day=1)),
-            "year": dt_util.start_of_local_day(now_local.replace(month=1, day=1)),
+            "year": dt_util.start_of_local_day(accounting_year_start(now_local.date())),
         }
         period_quality: dict[str, dict[str, Any]] = {}
         quality_issues: list[dict[str, Any]] = []

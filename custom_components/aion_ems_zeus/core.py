@@ -9,7 +9,7 @@ from time import perf_counter
 
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
-from .period_authority import configure_data_epoch
+from .period_authority import configure_accounting_periods
 from .const import VERSION, DATA_LAKE_AUTO_CAPTURE_MINUTES
 from .event_bus import AionEventBus
 from .engines import (
@@ -143,8 +143,8 @@ class AionCore:
         self.scheduler = SchedulerEngine(
             self.event_bus, self.registry, self.forecast, self.optimizer, self.device_analytics
         )
-        self.device_energy_attribution = DeviceEnergyAttributionEngine(self.hass, self.event_bus, self.registry, self.device_analytics)
-        self.finance = FinanceEngine(self.event_bus, self.registry, self.analytics, self.device_analytics, self.data_quality)
+        self.device_energy_attribution = DeviceEnergyAttributionEngine(self.hass, self.event_bus, self.registry, self.device_analytics, self.analytics)
+        self.finance = FinanceEngine(self.event_bus, self.registry, self.analytics, self.device_analytics, self.data_quality, self.forecast)
         self.daily_briefing = DailyBriefingEngine(
             self.event_bus, self.analytics, self.device_analytics, self.optimizer, self.forecast
         )
@@ -279,7 +279,7 @@ class AionCore:
         # Make saved Switch Hub configuration visible immediately after reload,
         # even while deferred warm-up is still running. Display-only.
         self.switch_hub.prime_from_registry()
-        configure_data_epoch((self.registry.data.get("home_settings") or {}).get("data_epoch"))
+        configure_accounting_periods(self.registry.data.get("home_settings") or {})
         await self.data_lake.async_load()
 
         # Build a lightweight live snapshot from already-available HA state.
@@ -327,8 +327,8 @@ class AionCore:
         # Read-only, bounded heat-pump evidence: startup only, not the live 5s loop.
         await self._async_startup_step("heat_pump_total_input", self.device_analytics.async_refresh_total_input_if_due)
         await self._async_startup_step("device_analytics", self.device_analytics.refresh)
-        await self._async_startup_step("device_energy_attribution", self.device_energy_attribution.async_refresh)
         await self._async_startup_step("battery_history", self.analytics.async_refresh_ha_energy_battery)
+        await self._async_startup_step("device_energy_attribution", self.device_energy_attribution.async_refresh)
         await self._async_startup_step("observation_knowledge_load", self.observation_knowledge.async_load)
         await self._async_startup_step("intelligence_memory_load", self.intelligence_memory.async_load)
         await self._async_startup_step("decision_engine_load", self.decision_engine.async_load)
@@ -780,8 +780,8 @@ class AionCore:
         # Daily capture refresh; the reader enforces its own 15-minute guard.
         await self.device_analytics.async_refresh_total_input_if_due()
         self.device_analytics.refresh()
-        await self.device_energy_attribution.async_refresh()
         await self.analytics.async_refresh_ha_energy_battery()
+        await self.device_energy_attribution.async_refresh()
         self.data_lake.refresh_summary()
 
     async def _async_auto_capture(self, now=None) -> None:

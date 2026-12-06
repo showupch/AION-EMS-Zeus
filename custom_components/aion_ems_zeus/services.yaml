@@ -256,7 +256,7 @@ clear_secondary_weather_source:
 
 save_tariff_settings:
   name: Save tariff settings
-  description: Save fixed import/export tariffs and finance preferences.
+  description: Save fixed or time-of-use import/export tariffs and their optional confirmed validity date.
   fields:
     currency:
       required: true
@@ -267,6 +267,14 @@ save_tariff_settings:
     export_tariff:
       required: true
       example: 0.08
+    tariff_valid_from:
+      required: false
+      description: Optional local date when both import and export prices took effect.
+      example: "2026-09-01"
+    confirm_tariff_validity:
+      required: false
+      description: Confirm the rates applied from the selected date.
+      example: true
     export_depreciation:
       required: false
       description: Positive CHF/kWh difference applied to dynamic import prices when deriving the export value. Leave empty to use the configured export tariff.
