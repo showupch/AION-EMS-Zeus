@@ -1393,6 +1393,15 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       requestAnimationFrame(()=>{if(this.isConnected&&!document.hidden)this.render();});
     },wait);
   }
+  set panel(panel){
+    this._forecastLabPanel=panel?.config?.forecast_lab===true;
+    if(this._forecastLabPanel){
+      this._page='forecast_v3_lab';
+      this._wizardOpen=false;
+      this._setupState='1';
+      if(this._hass&&this.isConnected)this.render();
+    }
+  }
   set hass(hass){
     this._hass=hass;
     if(!this._rendered&&this._setupState===null){const registry=hass.states?.['sensor.aion_ems_zeus_registry_summary']?.attributes||{};const mapping=hass.states?.['sensor.aion_ems_zeus_energy_mapping']?.attributes||{};const configured=(Number(registry.device_count||0)>0)||(Number(registry.room_count||0)>0)||(mapping.configured===true)||(Number(mapping.mapped_count||0)>0);if(configured){this._setupState='1';this._wizardOpen=false;try{localStorage.setItem('aion_zeus_setup_complete','1');}catch(_e){}}}
@@ -1401,6 +1410,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     // v14.8.10.8: Statistics is a long reading surface. Keep Home Assistant
     // state updates in memory but do not rebuild the entire page underneath the
     // user. The explicit Refresh data action applies the latest state on demand.
+    if(this._page==='forecast_v3_lab'){this._loadV3LabData();return;}
     if(this._page==='statistics_hub')return;
     // v16.0.196: Only the genuinely live energy surfaces may rebuild their
     // complete DOM in response to Home Assistant state pushes. Most Zeus
@@ -1417,9 +1427,25 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     // live battery hero values, matching the proven Day Status > Live strategy.
     if(this._page==='ev_chargers'){this.patchEvChargersPGridDom();return;}
     if(this._page==='battery_statistics'){this.patchBatteryStatisticsDom();return;}
+    if(['intelligence_center','intelligence','forecast'].includes(this._page)){
+      const ids=['forecast','registry_summary','solar_daily_authority_audit','local_weather_observation']
+        .map(key=>'sensor.aion_ems_zeus_'+key);
+      const sig=ids.map(id=>hass.states?.[id]?.last_updated||'').join('|');
+      if(sig!==this._lastSignatureByPage.get(this._page)){
+        this._lastSignatureByPage.set(this._page,sig);
+        this.queueRender(900);
+      }
+      return;
+    }
     const realtimePages=new Set(['flow','topology','kiosk','command_center','live','zeus_flow_card']);
     if(!realtimePages.has(this._page))return;
-    const ids=this.pageEntityIds();const sig=this.stateSignature(hass,ids);const previous=this._lastSignatureByPage.get(this._page);
+    const ids=this.pageEntityIds();let sig=this.stateSignature(hass,ids);
+    if(this._page==='command_center'||this._page==='kiosk'){
+      const a=hass.states?.['sensor.aion_ems_zeus_settings_api']?.attributes?.home_settings?.pv_arrays;
+      const b=hass.states?.['sensor.aion_ems_zeus_registry_summary']?.attributes?.home_settings?.pv_arrays;
+      const arrays=Array.isArray(a)&&a.length?a:Array.isArray(b)?b:[];
+      sig+='|pvdc:'+JSON.stringify(arrays.map(x=>[x?.azimuth_deg,x?.power_entity,hass.states?.[x?.power_entity]?.state,hass.states?.[x?.power_entity]?.attributes?.unit_of_measurement]));
+    }const previous=this._lastSignatureByPage.get(this._page);
     if(sig===previous)return;this._lastSignatureByPage.set(this._page,sig);
     // v16.0.199: Day Status > Live receives frequent value changes. Rebuilding
     // the complete page DOM for each change can visibly flash/repaint on some
@@ -2009,6 +2035,8 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
   renderRegisteredPage(pageId=this._page){
     const resolved=this.resolvePageDefinition(pageId),definition=resolved.definition;
     if(!definition)return this.pageContractError(pageId,'Page is not registered');
+    if(resolved.id==='forecast_v3_lab'&&!this._hass?.user?.is_admin)
+      return this.pageContractError(pageId,'Administrator access required');
     const renderer=this[definition.renderer];
     if(typeof renderer!=='function')return this.pageContractError(pageId,`Renderer ${definition.renderer} is unavailable`);
     const missingHelpers=(definition.requires||[]).filter(name=>typeof this[name]!=='function');
@@ -2029,7 +2057,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
   }
   /* ENERGY STATUS LOCKED — user-approved; change only for explicit bug fix/request. */
   energyStatusPage(){
-    const solar=this.solarPage();
+    const solar=this.solarPage().replace('Yellow: actual · Blue: forecast','Teal: actual · Blue: forecast');
     const battery=this.hasBattery()?this.batteryStatisticsPage():'';
     const grid=this.gridStatisticsPage();
     const embed=x=>String(x||'').replace(/^<section class="page([^"]*)">/,(_m,classes)=>`<section class="embedded-page${classes}">`);
@@ -2044,11 +2072,26 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const storedSelfUse=peakImport*roundTrip,storedLaterExport=laterExport*roundTrip,choices=[['Export now',exportNow],['Store for later self-consumption',storedSelfUse],['Store for later export',storedLaterExport]].sort((a,b)=>b[1]-a[1]),best=choices[0],fmt=v=>`${this.money(v,finance.currency||'CHF')}/kWh`;
     return `<div class="battery-economics-card"><div class="section-title compact"><div><span>BATTERY ECONOMICS · ADVISORY ONLY</span><h3>Where one kWh is worth most</h3></div><ha-icon icon="mdi:scale-balance"></ha-icon></div><div class="battery-economics-grid"><div><span>Export now</span><b>${fmt(exportNow)}</b></div><div class="best"><span>Store → self-consume later</span><b>${fmt(storedSelfUse)}</b></div><div><span>Store → export later</span><b>${fmt(storedLaterExport)}</b></div><div><span>Learned RTE</span><b>${rtePct.toFixed(1)}%</b></div></div><div class="battery-economics-best"><span>Best value</span><b>${this.esc(best[0])}</b><small>Pricing: ${this.esc(pricingSource)} · RTE is applied once as the round-trip loss model.</small></div></div>`;
   }
+  evidenceNumber(value){
+    if(typeof value!=='number'&&(typeof value!=='string'||!value.trim()))return null;
+    const number=Number(value);
+    return Number.isFinite(number)?number:null;
+  }
+  evidenceEnergy(value){
+    const number=this.evidenceNumber(value);
+    return number!==null&&number>=0?number:null;
+  }
   batteryPlanVerification(){
-    const planning=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},rows=Array.isArray(planning.results)?planning.results:[],r=rows.find(x=>x&&x.plan&&x.solar_accuracy_percent!=null);
+    const planning=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},rows=Array.isArray(planning.results)?planning.results:[],r=rows.find(x=>x&&x.plan&&this.evidenceNumber(x.solar_accuracy_percent)!==null);
     if(!r)return `<div class="battery-verification-card collecting"><div class="supporting-data-title">Prediction verification</div><p>Waiting for the first completed day that has both a stored pre-day plan and measured energy.</p></div>`;
-    const diff=v=>v==null?'—':`${Number(v)>=0?'+':''}${Number(v).toFixed(2)} kWh`, plan=r.plan||{};
-    return `<div class="battery-verification-card"><div class="section-title compact"><div><span>VERIFY → IMPROVE</span><h3>Latest completed plan vs reality</h3></div><ha-icon icon="mdi:check-decagram-outline"></ha-icon></div><div class="battery-verification-grid"><div><span>Solar</span><b>${this.kwh(plan.expected_solar_kwh||0)} → ${this.kwh(r.measured_solar_kwh||0)}</b><small>${diff(r.solar_difference_kwh)}</small></div><div><span>Home demand</span><b>${this.kwh(plan.expected_consumption_kwh||0)} → ${this.kwh(r.measured_home_kwh||0)}</b><small>${diff(r.home_difference_kwh)}</small></div><div><span>Grid import</span><b>${this.kwh(plan.expected_grid_import_kwh||0)} → ${this.kwh(r.measured_grid_import_kwh||0)}</b><small>${diff(r.grid_import_difference_kwh)}</small></div><div><span>Grid export</span><b>${this.kwh(plan.expected_grid_export_kwh||0)} → ${this.kwh(r.measured_grid_export_kwh||0)}</b><small>${diff(r.grid_export_difference_kwh)}</small></div></div><div class="battery-verification-result"><b>${Number(r.solar_accuracy_percent).toFixed(1)}% solar accuracy</b><span>${this.esc(r.learning_summary||'Measured outcome retained as learning evidence.')}</span></div></div>`;
+    const energy=value=>{const number=this.evidenceEnergy(value);return number===null?'—':this.kwh(number);};
+    const diff=(actual,forecast)=>{
+      const a=this.evidenceEnergy(actual),f=this.evidenceEnergy(forecast);
+      if(a===null||f===null)return '—';
+      const delta=a-f;
+      return `${delta>=0?'+':''}${delta.toFixed(2)} kWh`;
+    }, plan=r.comparison_forecast||r.plan||{};
+    return `<div class="battery-verification-card"><div class="section-title compact"><div><span>VERIFY → IMPROVE</span><h3>Latest completed plan vs reality</h3></div><ha-icon icon="mdi:check-decagram-outline"></ha-icon></div><div class="battery-verification-grid"><div><span>Solar</span><b>${energy(plan.expected_solar_kwh)} → ${energy(r.measured_solar_kwh)}</b><small>${diff(r.measured_solar_kwh,plan.expected_solar_kwh)}</small></div><div><span>Home demand</span><b>${energy(plan.expected_consumption_kwh)} → ${energy(r.measured_home_kwh)}</b><small>${diff(r.measured_home_kwh,plan.expected_consumption_kwh)}</small></div><div><span>Grid import</span><b>${energy(plan.expected_grid_import_kwh)} → ${energy(r.measured_grid_import_kwh)}</b><small>${diff(r.measured_grid_import_kwh,plan.expected_grid_import_kwh)}</small></div><div><span>Grid export</span><b>${energy(plan.expected_grid_export_kwh)} → ${energy(r.measured_grid_export_kwh)}</b><small>${diff(r.measured_grid_export_kwh,plan.expected_grid_export_kwh)}</small></div></div><div class="battery-verification-result"><b>${Number(r.solar_accuracy_percent).toFixed(1)}% solar accuracy</b><span>${this.esc(r.learning_summary||'Measured outcome retained as learning evidence.')}</span></div></div>`;
   }
   tomorrowBatteryInlinePanel(){
     const pb=this.s('sensor.aion_ems_zeus_predictive_battery')?.attributes||{};
@@ -2253,8 +2296,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       ['energy_status','Status','mdi:gauge','Check the current state of your energy system — production, battery condition, grid activity and key operating values.','status'],
       ['energy_plan','Plan','mdi:calendar-check-outline','Look ahead and understand what Zeus recommends — today’s energy plan, expected opportunities and recommendation-only scenarios.','plan'],
       ['intelligence_center','Forecast','mdi:weather-partly-cloudy','See the Energy Forecast — expected solar production, household demand, battery outlook and upcoming energy opportunities.','forecast'],
-      ['device_energy_attribution','Device Energy Attribution','mdi:chart-sankey-variant','See how Zeus attributes measured registered-device energy across local generation, battery and grid.','attribution'],
-      ['forecast_v3_lab','Forecast V3 Lab','mdi:flask-outline','Explore experimental V3 solar forecasts, weather-model comparisons and measured-data validation. Read-only.','lab']
+      ['device_energy_attribution','Device Energy Attribution','mdi:chart-sankey-variant','See how Zeus attributes measured registered-device energy across local generation, battery and grid.','attribution']
     ];
     const card=([page,title,icon,description,tone])=>`<button type="button" class="energy-hub-card energy-hub-${tone}" data-page="${page}" aria-label="Open ${title}"><span class="energy-hub-icon"><ha-icon icon="${icon}"></ha-icon></span><span class="energy-hub-copy"><b>${title}</b><small>${description}</small></span><span class="energy-hub-arrow"><ha-icon icon="mdi:arrow-right"></ha-icon></span></button>`;
     return `<section class="page energy-hub-page"><style>
@@ -2262,11 +2304,29 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     </style><div class="energy-hub-head"><span>ENERGY</span><h1>Energy center</h1><p>Choose where you want to go. Each section explains a different part of your energy system before you open it.</p></div><div class="energy-hub-grid">${cards.map(card).join('')}</div></section>`;
   }
 
+  async _loadV3LabData(){
+    if(!this._hass?.callWS||!this._hass?.user?.is_admin||this._v3LabLoading||Date.now()-(this._v3LabFetchedAt||0)<60000)return;
+    this._v3LabLoading=true;
+    this._v3LabFetchedAt=Date.now();
+    const previous=JSON.stringify([this._v3LabData,this._v3LabError]);
+    try{this._v3LabData=await this._hass.callWS({type:'aion_ems_zeus/forecast_v3_lab_data'});this._v3LabError='';}
+    catch(e){this._v3LabData=null;this._v3LabError='Detailed forecast data unavailable; retrying on the next refresh.';}
+    finally{this._v3LabLoading=false;if(this.isConnected&&this._page==='forecast_v3_lab'&&previous!==JSON.stringify([this._v3LabData,this._v3LabError]))this.render();}
+  }
+
+  forecastLabDayKey(now=new Date()){
+    const timeZone=this._hass?.config?.time_zone;
+    if(!timeZone)return this.localDateKey(now);
+    return new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+  }
+
   forecastV3LabPage(){
+    this._loadV3LabData();
     const state=this.s('sensor.aion_ems_zeus_forecast_v3_shadow');
-    const a=state?.attributes||{};
+    const a={...(state?.attributes||{}),...(this._v3LabData||{})};
     const comp=a.actual_comparison||{};
     const met=a.meteoswiss_comparison||{};
+    const secondary=a.configured_secondary_comparison||{};
     const history=a.dc_hourly_history||{};
     const hourly=a.hourly_dc_comparison||{};
     const num=v=>v===null||v===undefined||v===''?null:(Number.isFinite(Number(v))?Number(v):null);
@@ -2281,7 +2341,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const fields=[['solar_radiation','Solar irradiance'],['temperature','Outdoor temperature'],['humidity','Humidity'],['wind_speed','Wind speed'],['pressure','Pressure'],['rain_rate','Rain rate']];
     const localCards=fields.filter(([k])=>local.enabled&&local.observations?.[k]).map(([k,label])=>{const r=local.observations[k];return `<div><b>${r.available?fmt(r.value,1):'—'} <small>${text(r.unit||'')}</small></b><small>${label}</small></div>`}).join('');
     const lc=a.local_weather_chart||{}, irrStatus=a.local_irradiance_sampling||{};
-    const series=[['Open-Meteo · hourly mean','#56c4ed',lc.open_meteo],['MeteoSwiss · hourly mean','#f6c34b',lc.secondary],['Local station · hourly mean','#69d9ae',local.enabled?lc.observed:[]]];
+    const series=[['Open-Meteo · hourly mean','#56c4ed',lc.open_meteo],[`${met.source_name||met.source||'Configured primary'} · hourly mean`,'#f6c34b',lc.secondary],['Local station · hourly mean','#69d9ae',local.enabled?lc.observed:[]]];
     const valid=rows=>Array.isArray(rows)?rows.filter(r=>Array.isArray(r)&&num(r[0])!==null&&num(r[1])!==null):[];
     const ymax=Math.max(100,...series.flatMap(x=>valid(x[2]).map(r=>r[1]))), hours=num(lc.hours)||24;
     const xy=r=>[45+680*r[0]/hours,185-150*r[1]/ymax];
@@ -2297,7 +2357,9 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const weekDay=date=>{const parsed=new Date(`${date}T12:00:00Z`);return Number.isFinite(parsed.getTime())?new Intl.DateTimeFormat(undefined,{weekday:'long',timeZone:'UTC'}).format(parsed):date;};
     const weekTotal=key=>pairs.length===7&&new Set(pairs.map(d=>d.date)).size===7&&pairs.every(d=>num(d[key])!==null)?pairs.reduce((sum,d)=>sum+num(d[key]),0):null;
     const weekTotalsHtml=[['V2',weekTotal('v2'),'#f6c34b'],['V3',weekTotal('forecast_kwh'),'#56c4ed']].map(([label,value,color])=>`<div class="v3lab-week-total"><small>${label} · 7-day total</small><b style="color:${color}">${value===null?'—':fmt(value,2)+' kWh'}</b></div>`).join('');
-    const weekHtml=pairs.map((d,i)=>`<div class="v3lab-week-day"><b>${i===0?'Today':i===1?'Tomorrow':text(weekDay(d.date))}</b><small>${text(d.date)}</small><div class="v3lab-week-bars">${[['V2',d.v2,'#f6c34b'],['V3',num(d.forecast_kwh),'#56c4ed']].map(([label,value,color])=>`<div><small>${label} · ${fmt(value,2)} kWh</small><div class="v3lab-track"><div style="width:${pct(value||0,weekMax)}%;background:${color}"></div></div></div>`).join('')}</div>${i===0?`<small>Pre-day V3: ${fmt(d.pre_day_kwh,2)} kWh</small><small>Remaining full hours: ${fmt(d.remaining_full_hours_kwh,2)} kWh</small>`:''}</div>`).join('');
+    const labToday=this.forecastLabDayKey();
+    const labTomorrow=new Date(Date.parse(labToday+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+    const weekHtml=pairs.map((d,i)=>`<div class="v3lab-week-day"><b>${d.date===labToday?'Today':d.date===labTomorrow?'Tomorrow':text(weekDay(d.date))}</b><small>${text(d.date)}</small><small>${text(d.provider||"Unavailable")}</small><div class="v3lab-week-bars">${[['V2',d.v2,'#f6c34b'],['V3',num(d.forecast_kwh),'#56c4ed']].map(([label,value,color])=>`<div><small>${label} · ${fmt(value,2)} kWh</small><div class="v3lab-track"><div style="width:${pct(value||0,weekMax)}%;background:${color}"></div></div></div>`).join('')}</div>${i===0?`<small>Archived original V3: ${fmt(d.pre_day_kwh,2)} kWh</small><small>Remaining full hours: ${fmt(d.remaining_full_hours_kwh,2)} kWh</small>`:''}</div>`).join('');
     const adaptiveState=this.s('sensor.aion_ems_zeus_forecast_v3_adaptive_shadow');
     const ad=adaptiveState?.attributes||{};
     const adReady=adaptiveState && !['unavailable','unknown'].includes(adaptiveState.state) && ad.status==='experimental_unvalidated' && num(ad.candidate_kwh)!==null && !!ad.capture;
@@ -2357,16 +2419,17 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       .v3lab-week{grid-column:1/-1}.v3lab-week-totals{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 14px}.v3lab-week-total{background:#102334;border:1px solid #29445a;border-radius:10px;padding:9px 14px;min-width:155px}.v3lab-week-total small{display:block;color:#a3b8ca;font-size:11px}.v3lab-week-total b{display:block;font-size:21px;font-variant-numeric:tabular-nums;margin-top:3px}.v3lab-week-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px}.v3lab-week-day{background:#102334;border:1px solid #29445a;border-radius:10px;padding:12px;min-width:0}.v3lab-week-day small{display:block;color:#a3b8ca;font-size:11px;margin:5px 0}.v3lab-week-bars{display:grid;gap:8px;margin:12px 0}.v3lab-week-bars .v3lab-track{height:10px}@media(max-width:1000px){.v3lab-week-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:520px){.v3lab-week-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
     </style>
     <div class="v3lab-head"><div><h1>Forecast V3 Lab</h1><p>Solar outlook · model comparison and actual production</p></div><span class="v3lab-tag">EXPERIMENTAL · READ ONLY</span>${exportControls}</div>
+    ${this._v3LabError?`<p class="v3lab-note">${text(this._v3LabError)}</p>`:!this._hass?.user?.is_admin?'<p class="v3lab-note">Detailed Lab data requires an administrator account.</p>':!this._v3LabData?'<p class="v3lab-note">Loading detailed forecast data…</p>':''}
     <div class="v3lab-grid">
-      <article class="v3lab-panel hero"><h3>☀ Tomorrow's V3 solar prognosis</h3><div class="v3lab-forecast-row"><div class="v3lab-big">${fmt(a.forecast_v3_kwh,2)} <span style="font-size:20px">kWh</span></div><div class="v3lab-muted">Target ${text(a.target_date_local)} · ${text(a.weather_provider)} · ${text(a.total_capacity_kwp)} kWp installed</div></div>
+      <article class="v3lab-panel hero"><h3>☀ Tomorrow's V3 solar prognosis · configured source</h3><div class="v3lab-forecast-row"><div class="v3lab-big">${fmt(a.primary_view_kwh,2)} <span style="font-size:20px">kWh</span></div><div class="v3lab-muted">Target ${text(a.target_date_local)} · ${text(a.primary_view_provider)} · ${text(a.total_capacity_kwp)} kWp installed · ${a.primary_view_fallback?'Fallback':'Estimated direct/diffuse radiation'}</div></div>
       </article>
       <article class="v3lab-panel status"><h3>Forecast status</h3><div class="v3lab-big" style="font-size:clamp(17px,1.7vw,23px);color:#f0ca77;white-space:normal;overflow-wrap:anywhere">${text(status==="experimental_unvalidated"?"Experimental — Unvalidated":status.replace(/_/g," "))}</div><p class="v3lab-note">V2 remains the production forecast. V3 does not control devices.</p></article>
       ${adaptivePanel}
       <article class="v3lab-panel v3lab-week"><h3>Intelligent physical forecast</h3>${intelReady?`<p class="v3lab-note">Target ${text(intel.date)} · ${text(intel.model_revision)} · Capture ${text(intel.capture)}</p><div class="v3lab-stats">${adMetric('Intelligent AC forecast',fmt(intel.candidate_kwh,2)+' kWh','#69d9ae')}${adMetric('Predicted DC',fmt(intel.candidate_dc_kwh,2)+' kWh')}${adMetric('Training days',fmt(intel.training_days,0))}</div><p class="v3lab-note">Array correction factors: ${text(Array.isArray(intel.correction_factors)?intel.correction_factors.join(' / '):intel.correction_factors)} · Forecast temperature ${intel.weather_temperature_forecast_available===true?'available':'unavailable'}</p>${intel.latest_completed_comparison?`<p class="v3lab-note">Latest archived comparison (${text(intel.latest_completed_comparison.date)}): actual ${fmt(intel.latest_completed_comparison.actual_kwh,2)} kWh · predicted ${fmt(intel.latest_completed_comparison.candidate_kwh,2)} kWh.</p>`:''}`:'<p class="v3lab-note">Intelligent forecast unavailable.</p>'}<p class="v3lab-note">Experimental · Unvalidated · Read-only</p></article>
-      <article class="v3lab-panel"><h3>🌤 Solar irradiance · forecast-source comparison</h3>${graphBar('Open-Meteo',om,'#56c4ed')}${graphBar('MeteoSwiss',sw,'#f6c34b')}<p class="v3lab-note">Daily GHI forecast, Wh/m². Different forecast providers; neither is a measured solar-production actual.</p></article>
-      <article class="v3lab-panel"><h3>V2 vs V3 · matched pre-day forecasts</h3><p class="v3lab-note">${fmt(comp.paired_days,0)} paired days · same HA Energy actuals · exploratory only</p><div class="v3lab-kpis">${['v2','v3'].map(k=>`<div><b>${k.toUpperCase()}</b><small>MAE ${fmt(comp[k+'_mae'],2)} · RMSE ${fmt(comp[k+'_rmse'],2)} · Bias ${fmt(comp[k+'_bias'],2)} kWh</small></div>`).join('')}</div>${(Array.isArray(a.paired_forecast_history)?a.paired_forecast_history:[]).map(r=>`<div class="v3lab-array"><div class="v3lab-array-title"><span>${text(r.date_local)}</span><b>${text(r.winner)}</b></div>${[['Actual',r.actual_kwh,'#69d9ae'],['V2',r.v2_kwh,'#f6c34b'],['V3',r.forecast_kwh,'#56c4ed']].map(([label,v,c])=>`<small>${label} · ${fmt(v,2)} kWh</small><div class="v3lab-track"><div style="width:${pct(num(v)||0,Math.max(1,num(r.actual_kwh)||0,num(r.v2_kwh)||0,num(r.forecast_kwh)||0))}%;background:${c}"></div></div>`).join('')}</div>`).join('')||'<p class="v3lab-note">Waiting for completed paired days.</p>'}</article>
-      <article class="v3lab-panel"><h3>🔆 PV array outlook</h3>${arrRows}</article>
-      <article class="v3lab-panel v3lab-week"><h3>7-Day V3 Solar Outlook · V2 comparison</h3><div class="v3lab-week-totals">${weekTotalsHtml}</div><div class="v3lab-week-grid">${weekHtml||'<p>Waiting for the next V3 weather capture.</p>'}</div><p class="v3lab-note" style="margin-top:12px">V3 bars show current full-day model estimates, not measured production. Today’s pre-day snapshot is shown separately. Remaining full hours exclude the current partial hour. V2 uses its existing production outlook; today may include measured energy. Missing values are not estimated.</p></article>
+      <article class="v3lab-panel"><h3>🌤 Solar irradiance · forecast-source comparison</h3>${graphBar('Open-Meteo',om,'#56c4ed')}${graphBar(text(met.source_name||met.source||'Configured primary'),sw,'#f6c34b')}<p class="v3lab-note">Configured secondary: ${text(secondary.source_name||secondary.source)} · ${fmt(secondary.physical_kwh,2)} kWh · ${text(secondary.physical_status||secondary.status)}. Daily GHI forecast, Wh/m². Different forecast providers; neither is a measured solar-production actual.</p></article>
+      <article class="v3lab-panel"><h3>🔆 PV array outlook · configured-source V3</h3>${arrRows}</article>
+      <article class="v3lab-panel v3lab-week"><h3>V2 vs V3 · matched pre-day forecasts</h3><p class="v3lab-note">${fmt(comp.paired_days,0)} paired days · same HA Energy actuals · exploratory only</p><div class="v3lab-kpis">${['v2','v3'].map(k=>`<div><b>${k.toUpperCase()}</b><small>MAE ${fmt(comp[k+'_mae'],2)} · RMSE ${fmt(comp[k+'_rmse'],2)} · Bias ${fmt(comp[k+'_bias'],2)} kWh</small></div>`).join('')}</div>${(Array.isArray(a.paired_forecast_history)?a.paired_forecast_history:[]).map(r=>`<div class="v3lab-array"><div class="v3lab-array-title"><span>${text(r.date_local)}</span><b>${text(r.winner)}</b></div>${[['Actual',r.actual_kwh,'#69d9ae'],['V2',r.v2_kwh,'#f6c34b'],['V3',r.forecast_kwh,'#56c4ed']].map(([label,v,c])=>`<small>${label} · ${fmt(v,2)} kWh</small><div class="v3lab-track"><div style="width:${pct(num(v)||0,Math.max(1,num(r.actual_kwh)||0,num(r.v2_kwh)||0,num(r.forecast_kwh)||0))}%;background:${c}"></div></div>`).join('')}</div>`).join('')||'<p class="v3lab-note">Waiting for completed paired days.</p>'}</article>
+      <article class="v3lab-panel v3lab-week"><h3>7-Day configured-source V3 · V2 comparison</h3><div class="v3lab-week-totals">${weekTotalsHtml}</div><div class="v3lab-week-grid">${weekHtml||'<p>Waiting for the next V3 weather capture.</p>'}</div><p class="v3lab-note" style="margin-top:12px">V3 bars show configured-source full-day model estimates (fallback labeled per day), not measured production. Today’s pre-day snapshot is shown separately. Remaining full hours exclude the current partial hour. V2 uses its existing production outlook; today may include measured energy. Missing values are not estimated.</p></article>
       <article class="v3lab-panel"><h3>Local Weather Station${local.name&&String(local.name).trim().toLowerCase()!=='local weather station'?' · '+text(local.name):''}</h3><div class="v3lab-stats">${localCards||'<p>No enabled local station readings available.</p>'}</div><p class="v3lab-note" style="margin-top:12px">Measured conditions, native sensor units. Daily irradiation requires verified interval coverage and is not estimated here.</p></article>
       <article class="v3lab-panel"><h3>Today's irradiance · W/m² · ${text(lc.date)}</h3>${chartSvg}<div style="display:flex;gap:12px;flex-wrap:wrap">${series.map(([label,color,rows])=>`<span style="color:${color};font-size:11px">● ${label} (${valid(rows).length})</span>`).join('')}</div><p class="v3lab-note">Forecast means end at the plotted hour; green points are completed-hour sample means (at least 55 distinct minutes). Horizontal axis: elapsed hours from local midnight. Missing data is not filled.</p></article>
     </div><div class="v3lab-foot">Experimental and unvalidated. Weather forecast issue time not verified. All V3 diagnostics are read-only and have no effect on V2 or energy controls.</div></section>`;
@@ -2513,7 +2576,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       ${kpi(this.uiText("Solar production"),data.solar_energy_kwh,'mdi:solar-power',this.uiText("Measured generation"))}${kpi(this.uiText("Home consumption"),data.house_energy_kwh,'mdi:home-lightning-bolt',this.uiText("Measured demand"))}${kpi(this.uiText("Grid import"),data.grid_import_energy_kwh,'mdi:transmission-tower-import',this.uiText("Measured import"))}${kpi(this.uiText("Grid export"),data.grid_export_energy_kwh,'mdi:transmission-tower-export',this.uiText("Measured export"))}${kpi(this.uiText("Battery charge"),data.battery_charge_energy_kwh,'mdi:battery-plus',this.uiText("Measured charging"))}${kpi(this.uiText("Battery discharge"),data.battery_discharge_energy_kwh,'mdi:battery-minus',this.uiText("Measured discharge"))}</div>
       <article class="panel" style="padding:20px;margin-bottom:20px"><h2>${this.esc(this.t('statistics.history'))}</h2><p style="color:var(--muted)">${this.esc(this.uiText(historyDescription))}</p><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:12px 0 8px"><div style="display:flex;align-items:center;gap:20px;font-size:13px;font-weight:600"><span style="color:#f3c84b">● Solar</span><span style="color:#42a5f5">● Home</span></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;width:170px;text-align:right;font-size:12px;font-weight:700"><span style="color:#f3c84b">${this.esc(this.uiText("Solar (kWh)"))}</span><span style="color:#42a5f5">${this.esc(this.uiText("Home (kWh)"))}</span></div></div>${history}<div style="margin-top:12px"><button type="button" data-page="energy_statistics">${this.esc(this.uiText("Open detailed energy charts"))}</button></div></article>
       <article class="panel" style="padding:20px;margin-bottom:20px"><h2>${this.esc(this.uiText("Heat pump \u00b7 Thermal energy"))}</h2><p style="color:var(--muted)">${this.esc(this.uiText("Separate heating and DHW Recorder totals; unavailable measurements are not estimated."))}</p><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:stretch;margin:15px 0">${hpMetric(this.uiText("Heating thermal"),`heating_thermal_energy_${period}_kwh`)}${hpMetric(this.uiText("Heating electrical"),`heating_electrical_energy_${period}_kwh`)}${hpMetric(this.uiText("DHW thermal"),`dhw_thermal_energy_${period}_kwh`)}${hpMetric(this.uiText("DHW electrical"),`dhw_electrical_energy_${period}_kwh`)}</div>${efficiencyPair}<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">${ratio('heating')}${ratio('dhw')}</div><p style="color:var(--muted);font-size:12px">${this.esc(this.uiText("Compressor-input efficiency is not full-system SPF."))}</p><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:20px;margin:20px 0">${hpGraphs}</div><button type="button" data-page="heat_pump_statistics">${this.esc(this.uiText("Open Heat Pump statistics"))}</button></article>
-      <article class="panel" style="padding:20px;margin-bottom:20px"><h2>${this.esc(this.uiText("Forecast accuracy \u00b7 Frozen hourly evidence"))}</h2><p style="color:var(--muted)">${this.esc(this.uiText("Validated completed-day Recorder measurements only; shadow mode remains read-only."))}</p><p>${this.esc(this.uiText("Paired measured hours: "))}<strong>${this.esc(String(frozen.paired_measured_hours??0))}</strong> · Latest paired day: <strong>${this.esc(last?.target_date||this.uiText('Unavailable'))}</strong></p><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:14px 0">${maecard(this.uiText("Original hourly MAE"),'original_hourly_mae_kwh')}${maecard(this.uiText("Guarded hourly MAE"),'guarded_hourly_mae_kwh')}${maecard(this.uiText("Measured daily energy"),'actual_daily_kwh')}</div>${forecastGraph}<button type="button" data-page="mission_accuracy">${this.esc(this.uiText("Open Prediction Accuracy"))}</button></article>
+      <article class="panel" style="padding:20px;margin-bottom:20px"><h2>${this.esc(this.uiText("Forecast accuracy \u00b7 Frozen hourly evidence"))}</h2><p style="color:var(--muted)">${this.esc(this.uiText("Validated completed-day Recorder measurements only; shadow mode remains read-only."))}</p><p>${this.esc(this.uiText("Paired measured hours: "))}<strong>${this.esc(String(frozen.paired_measured_hours??0))}</strong> · Latest paired day: <strong>${this.esc(last?.target_date||this.uiText('Unavailable'))}</strong></p><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:14px 0">${maecard(this.uiText("Original hourly MAE"),'original_hourly_mae_kwh')}${maecard(this.uiText("Guarded hourly MAE"),'guarded_hourly_mae_kwh')}${maecard(this.uiText("Measured daily energy"),'actual_daily_kwh')}</div>${forecastGraph}</article>
     </section>`;
   }
 
@@ -3970,7 +4033,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const pointLabels=(key,cls,offset=0)=>chartRows.map((r,i)=>{const v=Math.max(0,Number(r[key])||0);if(v<=0)return '';const show=chartRows.length<=8||i===chartRows.length-1||i%Math.max(1,Math.ceil(chartRows.length/6))===0;if(!show)return '';const impV=Math.max(0,Number(r.grid_import_energy_kwh)||0),expV=Math.max(0,Number(r.grid_export_energy_kwh)||0),homeV=Math.max(0,Number(r.house_energy_kwh)||0),near=(a,b)=>Math.abs(a-b)<=Math.max(.12,gridMax*.025);let dy=offset;if(cls==='export'&&near(expV,homeV))dy-=12;if(cls==='consumption'&&near(expV,homeV))dy+=12;if(cls==='import'&&(near(impV,expV)||near(impV,homeV)))dy+=18;return `<text class="grid-value-label ${cls}" x="${xAt(i)}" y="${Math.max(16,Math.min(232,yAt(v)-7+dy))}" text-anchor="middle">${this.esc(this.kwh(v))}</text>`;}).join('');
     const periodTitle=period==='today'?"Today’s grid flow":period==='week'?"This week’s grid flow":period==='month'?"This month’s grid flow":"This year’s grid flow",unitNote=period==='year'?'Monthly measured energy':'Daily measured energy';
     const label=r=>{const d=String(r.date||'');if(period==='today'){const m=d.match(/T(\d{2}:\d{2})/);return m?m[1]:d.slice(5,16)}return period==='year'?d.slice(5,7):d.slice(5)};
-    const gridChart=`<article class="panel spaced grid-history-panel"><div class="section-title"><div><span>GRID HISTORY</span><h2>${periodTitle}</h2></div><small>${unitNote} · measured energy</small></div>${chartRows.length?`<div class="grid-history-end-values"><div class="import"><span>Import</span><b>${this.kwh(gridImportEnd)}</b></div><div class="export"><span>Export</span><b>${this.kwh(gridExportEnd)}</b></div><div class="consumption"><span>Consumption</span><b>${this.kwh(homeEnd)}</b></div></div><div class="grid-history-chart"><svg viewBox="0 0 748 270" preserveAspectRatio="none"><g class="grid-lines"><line x1="64" y1="44" x2="684" y2="44"/><line x1="64" y1="102" x2="684" y2="102"/><line x1="64" y1="160" x2="684" y2="160"/><line x1="64" y1="218" x2="684" y2="218"/></g><g class="grid-y-labels"><text x="56" y="48" text-anchor="end">${axisValue(1)}</text><text x="56" y="106" text-anchor="end">${axisValue(2/3)}</text><text x="56" y="164" text-anchor="end">${axisValue(1/3)}</text><text x="56" y="222" text-anchor="end">0 kWh</text></g><polyline class="grid-history-line import" points="${chartRows.map((r,i)=>point(r,i,'grid_import_energy_kwh')).join(' ')}"/><polyline class="grid-history-line export" points="${chartRows.map((r,i)=>point(r,i,'grid_export_energy_kwh')).join(' ')}"/><polyline class="grid-history-line consumption" points="${chartRows.map((r,i)=>point(r,i,'house_energy_kwh')).join(' ')}"/><g class="grid-value-labels">${pointLabels('grid_import_energy_kwh','import',0)}${pointLabels('grid_export_energy_kwh','export',-4)}${pointLabels('house_energy_kwh','consumption',4)}</g><g class="chart-labels">${chartRows.map((r,i)=>`<text x="${xAt(i)}" y="252" text-anchor="middle">${this.esc(label(r))}</text>`).join('')}</g></svg></div><div class="chart-legend zeus-clean-legend"><span><i class="legend-marker import-dot"></i>Grid import</span><span><i class="legend-marker export-dot"></i>Grid export</span><span><i class="legend-marker home-dot"></i>Consumption</span></div>`:'<div class="empty">No trustworthy Recorder statistics are available for this period.</div>'}</article>`;
+    const gridChart=`<article class="panel spaced grid-history-panel"><div class="section-title"><div><span>GRID HISTORY</span><h2>${periodTitle}</h2></div><small>${unitNote} · measured energy</small></div>${chartRows.length?`<div class="grid-history-end-values"><div class="import"><span>Import</span><b>${this.kwh(gridImportEnd)}</b></div><div class="export"><span>Export</span><b>${this.kwh(gridExportEnd)}</b></div><div class="consumption"><span>Consumption</span><b>${this.kwh(homeEnd)}</b></div></div><div class="grid-history-chart"><svg viewBox="0 0 748 270" preserveAspectRatio="none"><g class="grid-lines"><line x1="64" y1="44" x2="684" y2="44"/><line x1="64" y1="102" x2="684" y2="102"/><line x1="64" y1="160" x2="684" y2="160"/><line x1="64" y1="218" x2="684" y2="218"/></g><g class="grid-y-labels"><text x="56" y="48" text-anchor="end">${axisValue(1)}</text><text x="56" y="106" text-anchor="end">${axisValue(2/3)}</text><text x="56" y="164" text-anchor="end">${axisValue(1/3)}</text><text x="56" y="222" text-anchor="end">0 kWh</text></g><polyline class="grid-history-line import" points="${chartRows.map((r,i)=>point(r,i,'grid_import_energy_kwh')).join(' ')}"/><polyline class="grid-history-line export" points="${chartRows.map((r,i)=>point(r,i,'grid_export_energy_kwh')).join(' ')}"/><polyline class="grid-history-line consumption" points="${chartRows.map((r,i)=>point(r,i,'house_energy_kwh')).join(' ')}"/><g class="grid-value-labels">${pointLabels('grid_import_energy_kwh','import',0)}${pointLabels('grid_export_energy_kwh','export',-4)}${pointLabels('house_energy_kwh','consumption',4)}</g><g class="chart-labels">${chartRows.map((r,i)=>{const last=chartRows.length-1,step=Math.max(1,Math.ceil(last/7));const show=i===last|| (i%step===0&&last-i>=step);return show?`<text x="${xAt(i)}" y="252" text-anchor="middle">${this.esc(label(r))}</text>`:'';}).join('')}</g></svg></div><div class="chart-legend zeus-clean-legend"><span><i class="legend-marker import-dot"></i>Grid import</span><span><i class="legend-marker export-dot"></i>Grid export</span><span><i class="legend-marker home-dot"></i>Consumption</span></div>`:'<div class="empty">No trustworthy Recorder statistics are available for this period.</div>'}</article>`;
     return `<section class="page smart-meter-page"><div class="analytics-topbar"><div><span class="eyebrow">ENERGY · GRID</span><h1>Grid</h1><p>Measured grid exchange, cost and revenue for every calendar period.</p></div><div class="period-switch">${buttons.map(x=>`<button type="button" data-grid-period="${x}" class="period-button ${period===x?'selected':''}">${this.periodLabel(x)}</button>`).join('')}</div></div>
       <div class="meter-live-grid">
         ${this.premiumKpi(`${this.periodLabel(period)} import`,this.kwh(imported),'mdi:transmission-tower-import',importMeasured?'HA Recorder / mapped energy':'Estimated from sampled power')}
@@ -4370,7 +4433,10 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
         ${kpi('Battery RTE',efficiency!=null?`${efficiency.toFixed(0)}%`:learnedRteUsable?`${learnedRtePct.toFixed(1)}%`:'Learning','mdi:gauge','efficiency',efficiency!=null?'Manual Battery Profile baseline':learnedRteUsable?`Learned evidence · ${learnedRteStatus} · not yet applied to planning`:'Collecting completed charge/discharge evidence')}
       </div>
       <div class="battery-content-grid">
+        <div class="battery-history-stack">
         <article class="panel battery-chart-panel"><div class="section-title"><div><span>RECENT HISTORY</span><h2>Charge and discharge activity</h2></div><div class="battery-history-controls"><div class="battery-history-switch">${['today','week','month'].map(x=>`<button type="button" data-battery-history-period="${x}" class="${historyPeriod===x?'selected':''}">${this.periodLabel(x)}</button>`).join('')}</div><div class="battery-chart-legend"><span><i class="charge"></i>Charged</span><span><i class="discharge"></i>Discharged</span><span><i class="net"></i>Net</span>${days.filter(d=>Number.isFinite(d.battery_soc)).length>=2?'<span><i class="soc"></i>SOC</span>':''}</div></div></div>${bars}</article>
+        ${chargeTimePanel}
+        </div>
         <article class="panel battery-summary-panel"><div class="section-title"><div><span>PERFORMANCE</span><h2>Battery contribution</h2></div><ha-icon icon="mdi:battery-heart-variant"></ha-icon></div><div class="battery-performance-grid">
           ${performance('Equivalent cycles',Number(cycles||0).toFixed(2),capacity>0?`${capacity.toFixed(1)} kWh configured capacity`:'Add battery capacity in Setup','mdi:sync-circle')}
           ${performance('Grid import avoided',this.kwh(impAvoided),'Estimated battery contribution','mdi:transmission-tower-off')}
@@ -4379,9 +4445,9 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
           ${performance('Typical discharge start',String(typicalDischarge),learning(typicalDischarge)?'Zeus needs more battery history':'Learned discharge behaviour','mdi:clock-start')}
         </div></article>
       </div>
-      <details class="ux-advanced-page"><summary><span>Advanced battery details<small>Charge-time model, performance calculations and learned behaviour</small></span></summary><div class="ux-advanced-page-body">${chargeTimePanel}
+      <div class="battery-advanced-visible">
       ${batteryPerformancePanel}
-      <article class="panel battery-insights-panel"><div class="section-title"><div><span>BATTERY INSIGHTS</span><h2>What Zeus has learned</h2></div><ha-icon icon="mdi:brain"></ha-icon></div><div class="battery-insight-grid"><div><span>Operating state</span><b>${this.esc(live.operating)}</b><small>Live battery behaviour</small></div><div><span>Efficiency evidence</span><b>${efficiency!=null?`${efficiency.toFixed(0)}% configured`:learnedRteUsable?`${learnedRtePct.toFixed(1)}% learned`:'Learning'}</b><small>${efficiency!=null?'Registered battery round-trip efficiency':learnedRteUsable?`Evidence status: ${this.esc(learnedRteStatus)} · not yet used by planning or finance`:'Zeus is collecting completed charge/discharge evidence'}</small></div><div><span>Grid reduction</span><b>${impAvoided>0?`${this.kwh(impAvoided)} avoided`:'Collecting evidence'}</b><small>Estimated import displaced</small></div><div><span>Current guidance</span><b>${this.esc(predictive.strategy||'Recommendation only')}</b><small>Zeus observes and advises</small></div></div></article></div></details>
+      <article class="panel battery-insights-panel"><div class="section-title"><div><span>BATTERY INSIGHTS</span><h2>What Zeus has learned</h2></div><ha-icon icon="mdi:brain"></ha-icon></div><div class="battery-insight-grid"><div><span>Operating state</span><b>${this.esc(live.operating)}</b><small>Live battery behaviour</small></div><div><span>Efficiency evidence</span><b>${efficiency!=null?`${efficiency.toFixed(0)}% configured`:learnedRteUsable?`${learnedRtePct.toFixed(1)}% learned`:'Learning'}</b><small>${efficiency!=null?'Registered battery round-trip efficiency':learnedRteUsable?`Evidence status: ${this.esc(learnedRteStatus)} · not yet used by planning or finance`:'Zeus is collecting completed charge/discharge evidence'}</small></div><div><span>Grid reduction</span><b>${impAvoided>0?`${this.kwh(impAvoided)} avoided`:'Collecting evidence'}</b><small>Estimated import displaced</small></div><div><span>Current guidance</span><b>${this.esc(predictive.strategy||'Recommendation only')}</b><small>Zeus observes and advises</small></div></div></article></div>
 
     </section>`;
   }
@@ -4973,7 +5039,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
   commandCenterPage(){
     const n=(v,d=0)=>{const x=Number(v);return Number.isFinite(x)?x:d;};
     const today=this.periodData('today')||{}, quality=this.s('sensor.aion_ems_zeus_data_quality')?.attributes||{}, health=this.s('sensor.aion_ems_zeus_system_health')?.attributes||{}, forecast=this.s('sensor.aion_ems_zeus_forecast')?.attributes||{}, accuracy=this.s('sensor.aion_ems_zeus_prediction_accuracy')?.attributes||{}, learning=this.s('sensor.aion_ems_zeus_learning_intelligence')?.attributes||this.s('sensor.aion_ems_zeus_learning_preview')?.attributes||{}, weather=this.s('sensor.aion_ems_zeus_weather_context')?.attributes||{}, efficiency=this.s('sensor.aion_ems_zeus_home_efficiency')?.attributes||{}, seasonal=this.s('sensor.aion_ems_zeus_seasonal_analysis','sensor.aion_ems_zeus_energy_topology')?.attributes||{}, predictiveBattery=this.s('sensor.aion_ems_zeus_predictive_battery')?.attributes||{}, finance=this.s('sensor.aion_ems_zeus_finance_summary')?.attributes||{}, now=new Date();
-    const zeusVersion=String(this.s('sensor.aion_ems_zeus_platform_status')?.attributes?.version||'16.0.716').replace(/^v/i,'');
+    const zeusVersion=String(this.s('sensor.aion_ems_zeus_platform_status')?.attributes?.version||'16.1.0').replace(/^v/i,'');
     const control=this.s('sensor.aion_ems_zeus_smart_control_safety')?.attributes||{};
     const financeYear=this.financePeriodValueData('year',finance),financeTotal=this.financePeriodValueData('total',finance),financeCurrency=finance.currency||'CHF';
     const incomeYear=Math.max(0,n(financeYear.finance_export_revenue)),incomeTotal=Math.max(0,n(financeTotal.finance_export_revenue));
@@ -5125,6 +5191,33 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const sr=Number(this.s('sensor.aion_ems_zeus_battery_soc')?.state),soc=Number.isFinite(sr)?sr:null;
     const tSolar=Math.max(0,n(today.solar_energy_kwh)),tHome=Math.max(0,n(today.house_energy_kwh)),tImp=Math.max(0,n(today.grid_import_energy_kwh)),tExp=Math.max(0,n(today.grid_export_energy_kwh)),tCharge=Math.max(0,n(today.battery_charge_energy_kwh)),tDischarge=Math.max(0,n(today.battery_discharge_energy_kwh));
     const kioskFinance=this.financePeriodData('today',finance),kioskDirectSolar=Math.max(0,n(kioskFinance.finance_direct_solar_to_home_kwh)),kioskBatterySupport=Math.max(0,n(kioskFinance.finance_battery_support_to_home_kwh)),kioskSourceTotal=kioskDirectSolar+kioskBatterySupport+tImp,kioskSolarPct=kioskSourceTotal>0?Math.max(0,Math.min(100,kioskDirectSolar/kioskSourceTotal*100)):null,kioskGridPct=kioskSourceTotal>0?Math.max(0,Math.min(100,tImp/kioskSourceTotal*100)):null,kioskBatteryPct=kioskSourceTotal>0?Math.max(0,Math.min(100,kioskBatterySupport/kioskSourceTotal*100)):null,kioskIndependent=kioskSourceTotal>0?Math.max(0,Math.min(100,(kioskDirectSolar+kioskBatterySupport)/kioskSourceTotal*100)):null,kioskDonut=kioskSourceTotal>0?`conic-gradient(#ffc247 0 ${kioskSolarPct}%,#ef7373 ${kioskSolarPct}% ${kioskSolarPct+kioskGridPct}%,#42df8b ${kioskSolarPct+kioskGridPct}% 100%)`:'conic-gradient(#183140 0 100%)';
+    const settingsArrays=this.s('sensor.aion_ems_zeus_settings_api')?.attributes?.home_settings?.pv_arrays;
+    const registryArrays=this.s('sensor.aion_ems_zeus_registry_summary')?.attributes?.home_settings?.pv_arrays;
+    const savedPvArrays=Array.isArray(settingsArrays)&&settingsArrays.length?settingsArrays:registryArrays;
+    const dcArrayDefinitions=Array.isArray(savedPvArrays)?savedPvArrays:[];
+    const dcArrayRows=dcArrayDefinitions.map((array,index)=>{
+      // Display saved array orientation instead of the user-defined name.
+      // A horizontal (0-degree tilt) array has no meaningful compass azimuth.
+      const tilt=Number(array?.tilt_deg);
+      const azimuth=Number(array?.azimuth_deg);
+      const validTilt=array?.tilt_deg!==null&&array?.tilt_deg!==undefined&&array?.tilt_deg!==''&&Number.isFinite(tilt);
+      const validAzimuth=array?.azimuth_deg!==null&&array?.azimuth_deg!==undefined&&array?.azimuth_deg!==''&&Number.isFinite(azimuth)&&azimuth>=0&&azimuth<360;
+      const name=validAzimuth?`${Number(azimuth.toFixed(1))}°`:`PV Array ${index+1}`;
+      const id=typeof array?.power_entity==='string'?array.power_entity.trim():'';
+      const state=id?this.s(id):null;
+      const value=state?.state;
+      const unit=state?.attributes?.unit_of_measurement;
+      const raw=Number(value);
+      const valid=!!id&&value!==undefined&&value!==null&&value!==''&&
+        !['unknown','unavailable','none'].includes(String(value).toLowerCase())&&
+        Number.isFinite(raw)&&raw>=0&&(unit==='W'||unit==='kW');
+      const watts=valid?raw*(unit==='kW'?1000:1):null;
+      return {name,watts};
+    });
+    const dcFormat=watts=>watts===null?'—':watts>=1000?`${(watts/1000).toFixed(2)} kW`:`${Math.round(watts)} W`;
+    const dcAllValid=dcArrayRows.length>0&&dcArrayRows.every(row=>row.watts!==null);
+    const dcTotal=dcAllValid?dcArrayRows.reduce((sum,row)=>sum+row.watts,0):null;
+    const kioskDcHtml=`<div class="zk42-dc" style="margin-top:12px;border-top:1px solid #294353;padding-top:8px;min-width:0"><div style="color:#f7c86d;font-size:11px;font-weight:800;margin-bottom:5px">PV ARRAY DC POWER</div><div class="zk42-dc-rows">${dcArrayRows.length?dcArrayRows.map(row=>`<div class="zk42-dc-row" style="display:flex;justify-content:space-between;gap:6px;font-size:12px;line-height:20px"><span style="color:#f7c86d">${this.esc(row.name)}</span><strong>${dcFormat(row.watts)}</strong></div>`).join(''):'<small>Awaiting configured PV arrays</small>'}</div><div class="zk42-dc-total" style="display:flex;justify-content:space-between;gap:6px;border-top:1px solid #294353;margin-top:4px;padding-top:5px;font-size:12px"><b style="color:#82dcff">TOTAL DC</b><strong>${dcFormat(dcTotal)}</strong></div></div>`;
     const gridState=imp>25?'IMPORTING':exp>25?'EXPORTING':'BALANCED',batteryState=ch>25?'CHARGING':dis>25?'DISCHARGING':'IDLE',systemScore=n(health.system_score??health.overall_score??health.score,99),dataQuality=n(quality.quality_score??quality.score,99),trust=accuracy.trust_percent??forecast?.adaptive_correction?.forecast_trust_percent??forecast.confidence,learnConfidence=forecast?.adaptive_correction?.learning_confidence_percent??learning.confidence_percent??learning.confidence,coreState=systemScore>=90?'OPTIMAL':systemScore>=75?'WATCH':'ATTENTION';
     const gaugeEnergyScore=Math.max(0,Math.min(100,n(efficiency.score??today.self_sufficiency_percent,0))),gaugeLearningConfidence=Math.max(0,Math.min(100,n(efficiency.data_confidence_percent??seasonal.confidence_percent??learnConfidence,0))),gaugeSolarUtilization=tSolar>0&&today.self_consumption_percent!=null?Math.max(0,Math.min(100,n(today.self_consumption_percent,0))):null,gaugeBatteryReserve=predictiveBattery.recommended_reserve_percent!=null?Math.max(0,Math.min(100,n(predictiveBattery.recommended_reserve_percent,0))):null;
     const kioskGauge=(label,value,icon)=>{const available=value!=null&&Number.isFinite(Number(value)),pct=available?Math.max(0,Math.min(100,Number(value))):0;return `<div class="zk42-gauge"><ha-icon icon="${icon}"></ha-icon><div><span>${label}</span><i><b style="width:${pct}%"></b></i></div><strong>${available?Math.round(Number(value))+'%':'—'}</strong></div>`;};
@@ -5183,7 +5276,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
           <article class="zk42-day house"><ha-icon icon="mdi:home-outline"></ha-icon><div><span>HOUSE</span><b>${this.kwh(tHome)}</b><small>Consumed</small></div></article>
           <article class="zk42-day dhw"><ha-icon icon="mdi:water-boiler"></ha-icon><div><span>ELECTRIC HEATER</span><b>${this.kwh(tElectricHeater)}</b><small>Consumed</small></div></article>
           ${heatPumpDevice?`<article class="zk42-day hp-day"><ha-icon icon="mdi:heat-pump-outline"></ha-icon><div><span>HEAT PUMP</span><b>${this.kwh(tHeatPump)}</b><small>Day consumption</small></div></article>`:''}
-          <section class="zk42-sources"><div class="zk42-source-head"><span>ENERGY SOURCES</span><b>Supply distribution</b></div><div class="zk42-source-body"><div class="zk42-source-donut" style="background:${kioskDonut}"><div><strong>${kioskIndependent==null?'—':Math.round(kioskIndependent)+'%'}</strong><small>independent</small></div></div><div class="zk42-source-list"><span><i class="solar"></i>Solar<b>${kioskSolarPct==null?'—':Math.round(kioskSolarPct)+'%'}</b></span><span><i class="grid"></i>Grid<b>${kioskGridPct==null?'—':Math.round(kioskGridPct)+'%'}</b></span><span><i class="battery"></i>Battery<b>${kioskBatteryPct==null?'—':Math.round(kioskBatteryPct)+'%'}</b></span></div></div></section>
+          <section class="zk42-sources"><div class="zk42-source-head"><span>ENERGY SOURCES</span><b>Supply distribution</b></div><div class="zk42-source-body"><div class="zk42-source-donut" style="background:${kioskDonut}"><div><strong>${kioskIndependent==null?'—':Math.round(kioskIndependent)+'%'}</strong><small>independent</small></div></div><div class="zk42-source-list"><span><i class="solar"></i>Solar<b>${kioskSolarPct==null?'—':Math.round(kioskSolarPct)+'%'}</b></span><span><i class="grid"></i>Grid<b>${kioskGridPct==null?'—':Math.round(kioskGridPct)+'%'}</b></span><span><i class="battery"></i>Battery<b>${kioskBatteryPct==null?'—':Math.round(kioskBatteryPct)+'%'}</b></span></div></div>${kioskDcHtml}</section>
         </aside>
         <section class="zk42-flow"><svg viewBox="0 0 1000 650" preserveAspectRatio="none">${flow('solar',solarPath,solar>25,solar)}${flow('grid',imp>25?gridIn:gridOut,imp+exp>25,imp||exp)}${flow('battery',dis>25?batIn:batOut,ch+dis>25,ch||dis)}${flow('loads',loadsPath,home>25,home)}</svg>
           <article class="zk42-node solar"><ha-icon icon="mdi:white-balance-sunny"></ha-icon><span>SOLAR</span><b>${this.watts(solar)}</b><small>${solar>25?'Generating':'Idle'}</small></article>
@@ -5333,7 +5426,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const qa=this.s('sensor.aion_ems_zeus_qa_diagnostics')?.attributes||{};
     const perf=this.s('sensor.aion_ems_zeus_performance_diagnostics')?.attributes||{};
     const finance=this.s('sensor.aion_ems_zeus_finance_summary')?.attributes||{};
-    const version=String(platform.version||'16.0.716').replace(/^v/i,'');
+    const version=String(platform.version||'16.1.0').replace(/^v/i,'');
     const source=flow.source_snapshot&&typeof flow.source_snapshot==='object'?flow.source_snapshot:{};
     const sourceKeys=['solar_power','grid_import_power','grid_export_power','battery_charge_power','battery_discharge_power','grid_power','battery_power'];
     const sources={};
@@ -5399,7 +5492,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const platform=this.s('sensor.aion_ems_zeus_platform_status')?.attributes||{};
     const qa=this.s('sensor.aion_ems_zeus_qa_diagnostics')?.attributes||{};
     const perf=this.s('sensor.aion_ems_zeus_performance_diagnostics')?.attributes||{};
-    const version=String(platform.version||'16.0.716').replace(/^v/i,'');
+    const version=String(platform.version||'16.1.0').replace(/^v/i,'');
     const sourceSnapshot=flow.source_snapshot&&typeof flow.source_snapshot==='object'?flow.source_snapshot:{};
     const fmtTs=v=>{if(!v)return '—';try{return new Date(v).toLocaleString();}catch(_e){return String(v)}};
     const fmtVal=v=>{const n=Number(v);return Number.isFinite(n)?this.watts(n):'—';};
@@ -5467,7 +5560,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const latency=Number(flowRoot.update_latency_ms??flow.update_latency_ms??this.s('sensor.aion_ems_zeus_performance_diagnostics')?.attributes?.update_latency_ms);
     const skew=Number(flow.source_skew_ms);
     const supervised=Number(control.permissioned_candidates||0)>0?'Supervised control':'Observe only';
-    const frontendVersion='16.0.716';
+    const frontendVersion='16.1.0';
     const versionMatch=version===frontendVersion;
     const qaRun=!!(qa.status&&String(qa.status).toLowerCase()!=='not run');
     const qaErrors=Number(qa.error_count||0),qaWarnings=Number(qa.warning_count||0);
@@ -6615,13 +6708,13 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     }
 
     if(has(/\b(planning\s+(learning|result|results|lesson|bias|pattern|patterns|correction)|latest\s+(plan|planning)\s+(result|lesson)|forecast\s+bias|recommended\s+forecast\s+correction|did\s+(the\s+)?forecast\s+(improve|change))\b/)){
-      const p=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},l=p.learning&&typeof p.learning==='object'?p.learning:{},results=Array.isArray(p.results)?p.results:[],latest=l.latest_lesson||results[0]||null,conf=Number(l.confidence_percent);
+      const p=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},l=p.learning&&typeof p.learning==='object'?p.learning:{},results=Array.isArray(p.results)?p.results:[],latest=l.latest_lesson||results[0]||null,conf=this.evidenceNumber(l.confidence_percent);
       if(has(/\bforecast\s+bias|planning\s+bias\b/)){
-        const bias=Number(l.average_bias_percent),dir=l.bias_direction;
+        const bias=this.evidenceNumber(l.average_bias_percent),dir=l.bias_direction;
         return {question:original,answer:Number.isFinite(bias)?`Planning forecast bias is ${dir||'measured'} at ${bias>=0?'+':''}${bias.toFixed(1)}% across ${Number(l.comparison_count||0)} completed comparison(s).`:'Zeus does not yet have enough completed plan-versus-measured comparisons for a bias result.',source:'Canonical Planning Learning',confidence:Number.isFinite(conf)?conf:55};
       }
       if(has(/\bcorrection\b/)){
-        const c=Number(l.recommended_forecast_correction_percent);
+        const c=this.evidenceNumber(l.recommended_forecast_correction_percent);
         return {question:original,answer:Number.isFinite(c)?`Planning Learning recommends ${c>=0?'+':''}${c.toFixed(1)}% forecast correction from completed evidence. Automatic correction applied by Planning: ${l.automatic_correction_applied?'yes':'no'}.`:'Zeus does not yet publish a planning correction recommendation.',source:'Canonical Planning Learning',confidence:Number.isFinite(conf)?conf:55};
       }
       if(has(/\b(pattern|patterns)\b/)){
@@ -6639,8 +6732,8 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       }
       if(latest){
         let answer=`Latest planning lesson${latest.date?` (${latest.date})`:''}: ${latest.learning_summary||latest.reason_summary||'completed evidence is available.'}`;
-        if(Number.isFinite(Number(latest.solar_accuracy_percent)))answer+=` Accuracy ${Number(latest.solar_accuracy_percent).toFixed(1)}%.`;
-        if(Number.isFinite(Number(latest.measured_solar_kwh))&&latest.plan&&Number.isFinite(Number(latest.plan.expected_solar_kwh)))answer+=` Planned ${Number(latest.plan.expected_solar_kwh).toFixed(2)} kWh versus measured ${Number(latest.measured_solar_kwh).toFixed(2)} kWh.`;
+        if(Number.isFinite(this.evidenceNumber(latest.solar_accuracy_percent)))answer+=` Accuracy ${this.evidenceNumber(latest.solar_accuracy_percent).toFixed(1)}%.`;
+        if(this.evidenceEnergy(latest.measured_solar_kwh)!==null&&this.evidenceEnergy((latest.comparison_forecast||latest.plan)?.expected_solar_kwh)!==null)answer+=` Planned ${this.evidenceNumber((latest.comparison_forecast||latest.plan)?.expected_solar_kwh).toFixed(2)} kWh versus measured ${this.evidenceNumber(latest.measured_solar_kwh).toFixed(2)} kWh.`;
         return {question:original,answer,source:'Canonical Planning Result + Learning',confidence:Number.isFinite(conf)?conf:70};
       }
       return {question:original,answer:'Zeus does not yet have a completed stored-plan result to interpret.',source:'Canonical Planning Result + Learning',confidence:45};
@@ -7122,17 +7215,17 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     }
 
     if(has(/\b(forward\s*(forecast|prediction)\s*(accuracy|trust)|forecast\s*trust|1h\s*forecast|3h\s*forecast|6h\s*forecast)\b/)){
-      const a=this.s('sensor.aion_ems_zeus_prediction_accuracy')?.attributes||{},overall=Number(a.overall_accuracy_percent),samples=Number(a.sample_count),pending=Number(a.pending_forecasts),latest=a.latest_comparison||{};
+      const a=this.s('sensor.aion_ems_zeus_prediction_accuracy')?.attributes||{},overall=this.evidenceNumber(a.overall_accuracy_percent),samples=Number(a.sample_count),pending=Number(a.pending_forecasts),latest=a.latest_comparison||{};
       let answer=Number.isFinite(overall)?`Forward-matched forecast accuracy is ${overall.toFixed(1)}% across ${Number.isFinite(samples)?samples:0} matured comparison${samples===1?'':'s'}.`:'Zeus does not yet have enough matured forward forecast-versus-measured samples for a forward trust score.';
-      if(latest&&Number.isFinite(Number(latest.accuracy_percent)))answer+=` Latest forward match: ${Number(latest.accuracy_percent).toFixed(1)}%.`;
+      if(latest&&Number.isFinite(this.evidenceNumber(latest.accuracy_percent)))answer+=` Latest forward match: ${this.evidenceNumber(latest.accuracy_percent).toFixed(1)}%.`;
       if(Number.isFinite(pending)&&pending>0)answer+=` ${pending} forward forecast${pending===1?' is':'s are'} still pending measurement.`;
       return {question:original,answer,source:'Canonical Forward Prediction Accuracy Engine',confidence:Number.isFinite(overall)?Math.min(95,Math.max(60,Number(a.trust_percent)||75)):50};
     }
     if(has(/\b(forecast\s*(accuracy|performance)|prediction\s*accuracy|how\s*accurate|matched\s*accuracy)\b/)){
       const planning=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},learning=planning.learning&&typeof planning.learning==='object'?planning.learning:{},results=Array.isArray(planning.results)?planning.results:[],latest=results.find(x=>x&&x.solar_accuracy_percent!=null)||learning.latest_lesson||null;
-      const overall=Number(learning.average_accuracy_percent),samples=Number(learning.comparison_count),confidence=Number(learning.confidence_percent);
+      const overall=this.evidenceNumber(learning.average_accuracy_percent),samples=Number(learning.comparison_count),confidence=this.evidenceNumber(learning.confidence_percent);
       let answer=Number.isFinite(overall)?`Completed-day solar forecast accuracy is ${overall.toFixed(1)}% across ${Number.isFinite(samples)?samples:0} completed comparison${samples===1?'':'s'}.`:'Zeus does not yet have enough completed-day stored-plan versus measured-solar evidence for an accuracy score.';
-      if(latest&&Number.isFinite(Number(latest.solar_accuracy_percent)))answer+=` Latest completed day: ${Number(latest.solar_accuracy_percent).toFixed(1)}% accuracy${latest.date?` (${latest.date})`:''}.`;
+      if(latest&&Number.isFinite(this.evidenceNumber(latest.solar_accuracy_percent)))answer+=` Latest completed day: ${this.evidenceNumber(latest.solar_accuracy_percent).toFixed(1)}% accuracy${latest.date?` (${latest.date})`:''}.`;
       return {question:original,answer,source:'Canonical Planning Forecast Alignment',confidence:Number.isFinite(overall)?Math.min(95,Math.max(60,Number.isFinite(confidence)?confidence:88)):50};
     }
 
@@ -9811,7 +9904,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     return `<section class="page planning-page behavior-page"><div class="page-head"><div><span>PLANNING · BEHAVIOR</span><h1>Behavior Intelligence</h1><p>How the home, solar, battery and grid behave across measured days.</p></div><div class="badge">Recommendation only</div></div><article class="panel behavior-hero"><div><span>ENERGY INTELLIGENCE SCORE</span><h2>${days?classify(overall):'Collecting data'}</h2><p>${days?`Based on ${days} measured day${days===1?'':'s'} and ${comparisons} completed plan comparison${comparisons===1?'':'s'}.`:'Waiting for measured daily history.'}</p></div><div class="behavior-ring" style="--score:${overall}%"><b>${days?Math.round(overall):'—'}</b><span>/ 100</span></div></article><div class="behavior-score-grid">${scoreCard('Forecast quality',forecastQuality||null,comparisons?'Measured plan accuracy':'Waiting for comparisons','mdi:weather-partly-cloudy')}${scoreCard('Planning quality',planningQuality||null,comparisons?'Plan versus actual':'Waiting for completed plans','mdi:calendar-check-outline')}${scoreCard('Learning maturity',comparisons?learningMaturity:null,`${comparisons} completed comparisons`,'mdi:brain')}${scoreCard('Solar utilization',selfConsumption,'Local use of solar','mdi:solar-power')}${scoreCard('Home solar coverage',solarCoverage,'Consumption covered by solar','mdi:home-lightning-bolt-outline')}${scoreCard('Battery utilization',batteryBalance,charged?`${charged.toFixed(1)} kWh charged`:'Waiting for battery history','mdi:battery-sync-outline')}</div><div class="behavior-domain-grid"><article class="panel"><div class="section-title"><div><span>HOUSEHOLD</span><h2>Demand profile</h2></div><ha-icon icon="mdi:home-analytics"></ha-icon></div><div class="behavior-metrics"><div><span>Daily average</span><b>${this.kwh(avg('house_energy_kwh'))}</b></div><div><span>Weekday average</span><b>${weekdayHome==null?'Collecting':this.kwh(weekdayHome)}</b></div><div><span>Weekend average</span><b>${weekendHome==null?'Collecting':this.kwh(weekendHome)}</b></div></div></article><article class="panel"><div class="section-title"><div><span>SOLAR</span><h2>Production profile</h2></div><ha-icon icon="mdi:white-balance-sunny"></ha-icon></div><div class="behavior-metrics"><div><span>Daily average</span><b>${this.kwh(avg('solar_energy_kwh'))}</b></div><div><span>Best day</span><b>${best?this.kwh(best.solar_energy_kwh):'Collecting'}</b></div><div><span>Local utilization</span><b>${selfConsumption==null?'Collecting':selfConsumption.toFixed(1)+'%'}</b></div></div></article><article class="panel"><div class="section-title"><div><span>BATTERY</span><h2>Storage profile</h2></div><ha-icon icon="mdi:battery-heart-variant"></ha-icon></div><div class="behavior-metrics"><div><span>Daily charged</span><b>${this.kwh(avg('battery_charge_energy_kwh'))}</b></div><div><span>Daily discharged</span><b>${this.kwh(avg('battery_discharge_energy_kwh'))}</b></div><div><span>Energy return ratio</span><b>${batteryBalance==null?'Collecting':batteryBalance.toFixed(1)+'%'}</b></div></div></article><article class="panel"><div class="section-title"><div><span>GRID</span><h2>Import and export profile</h2></div><ha-icon icon="mdi:transmission-tower"></ha-icon></div><div class="behavior-metrics"><div><span>Daily import</span><b>${this.kwh(avg('grid_import_energy_kwh'))}</b></div><div><span>Daily export</span><b>${this.kwh(avg('grid_export_energy_kwh'))}</b></div><div><span>Net grid</span><b>${this.kwh(avg('grid_import_energy_kwh')-avg('grid_export_energy_kwh'))}</b></div></div></article></div><article class="panel spaced"><div class="section-title"><div><span>CONFIRMED OBSERVATIONS</span><h2>What Zeus can say now</h2></div><ha-icon icon="mdi:lightbulb-multiple-outline"></ha-icon></div><div class="behavior-insight-list">${insightHtml}</div></article><article class="panel spaced advisor-only-note"><ha-icon icon="mdi:shield-check-outline"></ha-icon><div><b>Advisory profile only</b><p>Behavior Intelligence explains measured patterns. It does not control devices or automatically change forecasts.</p></div></article></section>`;
   }
 
-  planningLearningPage(){const engine=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},learning=engine.learning&&typeof engine.learning==='object'?engine.learning:{},latest=learning.latest_lesson&&typeof learning.latest_lesson==='object'?learning.latest_lesson:null,change=learning.change_since_yesterday&&typeof learning.change_since_yesterday==='object'?learning.change_since_yesterday:null,factors=Array.isArray(learning.factors)?learning.factors:[],patterns=Array.isArray(learning.patterns)?learning.patterns:[],comparisonCount=this.numberValue(learning.comparison_count,0),confidence=this.numberValue(learning.confidence_percent,0),bias=learning.average_bias_percent,correction=this.numberValue(learning.recommended_forecast_correction_percent,0),direction=learning.bias_direction||'Collecting',hasLearning=comparisonCount>0;const factorCards=factors.map(x=>`<div><span>${this.esc(x.label||'Factor')}</span><b>${x.value==null?'Collecting':`${this.esc(x.value)}${x.unit||''}`}</b></div>`).join('');const patternCards=patterns.map(x=>`<div class="planning-pattern-card"><span>${this.esc(x.label||'Pattern')}</span><b>${x.reusable_learning?`${this.esc(x.bias_direction||'Balanced')}`:'Collecting'}</b><small>${x.reusable_learning?`${Number(x.average_accuracy_percent||0).toFixed(1)}% weighted accuracy · ${x.comparison_count} day${x.comparison_count===1?'':'s'}`:x.comparison_count?`${x.comparison_count} matching day${x.comparison_count===1?'':'s'} · not enough weighted evidence`:'Waiting for matching days'}</small></div>`).join('');return `<section class="page planning-page planning-learning-page"><div class="page-head"><div><span>PLANNING · LEARNING</span><h1>What Zeus Learned</h1><p>Evidence-based forecast lessons from genuine stored plans and measured outcomes.</p></div><div class="badge">Recommendation only</div></div><div class="planning-learning-grid"><article class="panel planning-learning-hero ${hasLearning?'':'is-collecting'}"><div><span>LEARNING CONFIDENCE</span><h2>${hasLearning?(learning.confidence_level||'Early learning'):'Collecting data'}</h2><p>${hasLearning?`${comparisonCount} completed plan comparison${comparisonCount===1?'':'s'} available.`:'Waiting for the first completed pre-day plan comparison.'}</p></div><div class="planning-learning-score ${hasLearning?'':'is-collecting'}" style="--learning-score:${hasLearning?confidence:0}">${hasLearning?`<b>${confidence.toFixed(0)}</b><span>/ 100</span>`:'<ha-icon icon="mdi:database-clock-outline"></ha-icon><span>Collecting</span>'}</div></article><article class="panel planning-bias-card"><span>OBSERVED FORECAST BIAS</span><h2>${this.esc(direction)}</h2><b>${bias==null?'Collecting':`${Number(bias)>=0?'+':''}${Number(bias).toFixed(1)}%`}</b><p>${learning.reusable_learning_ready?(correction===0?'Weighted evidence is balanced; no correction is recommended.':`Qualified advisory correction: ${correction>0?'+':''}${correction.toFixed(1)}%.`):'Observed comparisons are not yet qualified as reusable learning.'}</p><small>Original plan confidence is used as evidence weight. No correction is applied automatically.</small></article></div><article class="panel spaced"><div class="section-title"><div><span>CONFIDENCE ENGINE</span><h2>Why Zeus has this confidence</h2></div><ha-icon icon="mdi:shield-check-outline"></ha-icon></div><div class="planning-factor-grid">${factorCards||'<div><span>History</span><b>Collecting</b></div>'}</div></article><article class="panel spaced"><div class="section-title"><div><span>PATTERN LEARNING</span><h2>Where forecast behavior differs</h2></div><ha-icon icon="mdi:chart-timeline-variant-shimmer"></ha-icon></div><div class="planning-pattern-grid">${patternCards||'<div class="planning-pattern-card"><span>Patterns</span><b>Collecting</b><small>Waiting for completed days</small></div>'}</div></article>${change?`<article class="panel spaced planning-change-card"><div class="section-title"><div><span>WHAT CHANGED SINCE YESTERDAY</span><h2>${this.esc(change.headline||'Latest comparison')}</h2></div><ha-icon icon="mdi:compare-horizontal"></ha-icon></div><p>${this.esc(change.detail||'Zeus compared the latest two completed days.')}</p><div class="planning-change-metrics"><div><span>Previous accuracy</span><b>${Number(change.previous_accuracy_percent||0).toFixed(1)}%</b></div><div><span>Latest accuracy</span><b>${Number(change.latest_accuracy_percent||0).toFixed(1)}%</b></div><div><span>Change</span><b>${Number(change.accuracy_change_points||0)>=0?'+':''}${Number(change.accuracy_change_points||0).toFixed(1)} pts</b></div></div></article>`:''}${latest?`<article class="panel spaced planning-daily-lesson"><div class="section-title"><div><span>DAILY LESSON</span><h2>${this.esc(latest.date||'Latest completed day')}</h2></div><ha-icon icon="mdi:lightbulb-on-outline"></ha-icon></div><div class="planning-lesson-metrics"><div><span>Planned</span><b>${this.kwh(latest.plan?.expected_solar_kwh||0)}</b></div><div><span>Measured</span><b>${this.kwh(latest.measured_solar_kwh||0)}</b></div><div><span>Accuracy</span><b>${latest.solar_accuracy_percent==null?'Collecting':Number(latest.solar_accuracy_percent).toFixed(1)+'%'}</b></div></div><h3>Why</h3><p>${this.esc(latest.reason_summary||'Zeus is evaluating the difference.')}</p><h3>Lesson</h3><p>${this.esc(latest.learning_summary||'More matching days are required.')}</p><small>${this.esc(latest.weather_summary||'Weather context unavailable')}</small></article>`:`<article class="panel planning-empty spaced"><ha-icon icon="mdi:brain"></ha-icon><h2>Building the learning loop</h2><p>A daily lesson appears after a genuine pre-day plan has matching measured solar data.</p></article>`}</section>`;}
+  planningLearningPage(){const engine=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},learning=engine.learning&&typeof engine.learning==='object'?engine.learning:{},latest=learning.latest_lesson&&typeof learning.latest_lesson==='object'?learning.latest_lesson:null,change=learning.change_since_yesterday&&typeof learning.change_since_yesterday==='object'?learning.change_since_yesterday:null,factors=Array.isArray(learning.factors)?learning.factors:[],patterns=Array.isArray(learning.patterns)?learning.patterns:[],comparisonCount=this.numberValue(learning.comparison_count,0),confidence=this.numberValue(learning.confidence_percent,0),bias=learning.average_bias_percent,correction=this.numberValue(learning.recommended_forecast_correction_percent,0),direction=learning.bias_direction||'Collecting',hasLearning=comparisonCount>0;const factorCards=factors.map(x=>`<div><span>${this.esc(x.label||'Factor')}</span><b>${x.value==null?'Collecting':`${this.esc(x.value)}${x.unit||''}`}</b></div>`).join('');const patternCards=patterns.map(x=>`<div class="planning-pattern-card"><span>${this.esc(x.label||'Pattern')}</span><b>${x.reusable_learning?`${this.esc(x.bias_direction||'Balanced')}`:'Collecting'}</b><small>${x.reusable_learning?`${Number(x.average_accuracy_percent||0).toFixed(1)}% weighted accuracy · ${x.comparison_count} day${x.comparison_count===1?'':'s'}`:x.comparison_count?`${x.comparison_count} matching day${x.comparison_count===1?'':'s'} · not enough weighted evidence`:'Waiting for matching days'}</small></div>`).join('');return `<section class="page planning-page planning-learning-page"><div class="page-head"><div><span>PLANNING · LEARNING</span><h1>What Zeus Learned</h1><p>Evidence-based forecast lessons from genuine stored plans and measured outcomes.</p></div><div class="badge">Recommendation only</div></div><div class="planning-learning-grid"><article class="panel planning-learning-hero ${hasLearning?'':'is-collecting'}"><div><span>LEARNING CONFIDENCE</span><h2>${hasLearning?(learning.confidence_level||'Early learning'):'Collecting data'}</h2><p>${hasLearning?`${comparisonCount} completed plan comparison${comparisonCount===1?'':'s'} available.`:'Waiting for the first completed pre-day plan comparison.'}</p></div><div class="planning-learning-score ${hasLearning?'':'is-collecting'}" style="--learning-score:${hasLearning?confidence:0}">${hasLearning?`<b>${confidence.toFixed(0)}</b><span>/ 100</span>`:'<ha-icon icon="mdi:database-clock-outline"></ha-icon><span>Collecting</span>'}</div></article><article class="panel planning-bias-card"><span>OBSERVED FORECAST BIAS</span><h2>${this.esc(direction)}</h2><b>${bias==null?'Collecting':`${Number(bias)>=0?'+':''}${Number(bias).toFixed(1)}%`}</b><p>${learning.reusable_learning_ready?(correction===0?'Weighted evidence is balanced; no correction is recommended.':`Qualified advisory correction: ${correction>0?'+':''}${correction.toFixed(1)}%.`):'Observed comparisons are not yet qualified as reusable learning.'}</p><small>Original plan confidence is used as evidence weight. No correction is applied automatically.</small></article></div><article class="panel spaced"><div class="section-title"><div><span>CONFIDENCE ENGINE</span><h2>Why Zeus has this confidence</h2></div><ha-icon icon="mdi:shield-check-outline"></ha-icon></div><div class="planning-factor-grid">${factorCards||'<div><span>History</span><b>Collecting</b></div>'}</div></article><article class="panel spaced"><div class="section-title"><div><span>PATTERN LEARNING</span><h2>Where forecast behavior differs</h2></div><ha-icon icon="mdi:chart-timeline-variant-shimmer"></ha-icon></div><div class="planning-pattern-grid">${patternCards||'<div class="planning-pattern-card"><span>Patterns</span><b>Collecting</b><small>Waiting for completed days</small></div>'}</div></article>${change?`<article class="panel spaced planning-change-card"><div class="section-title"><div><span>WHAT CHANGED SINCE YESTERDAY</span><h2>${this.esc(change.headline||'Latest comparison')}</h2></div><ha-icon icon="mdi:compare-horizontal"></ha-icon></div><p>${this.esc(change.detail||'Zeus compared the latest two completed days.')}</p><div class="planning-change-metrics"><div><span>Previous accuracy</span><b>${Number(change.previous_accuracy_percent||0).toFixed(1)}%</b></div><div><span>Latest accuracy</span><b>${Number(change.latest_accuracy_percent||0).toFixed(1)}%</b></div><div><span>Change</span><b>${Number(change.accuracy_change_points||0)>=0?'+':''}${Number(change.accuracy_change_points||0).toFixed(1)} pts</b></div></div></article>`:''}${latest?`<article class="panel spaced planning-daily-lesson"><div class="section-title"><div><span>DAILY LESSON</span><h2>${this.esc(latest.date||'Latest completed day')}</h2></div><ha-icon icon="mdi:lightbulb-on-outline"></ha-icon></div><div class="planning-lesson-metrics"><div><span>Planned</span><b>${this.kwh(latest.plan?.expected_solar_kwh||0)}</b></div><div><span>Measured</span><b>${(latest.measured_solar_kwh==null?'—':this.kwh(latest.measured_solar_kwh))}</b></div><div><span>Accuracy</span><b>${latest.solar_accuracy_percent==null?'Collecting':Number(latest.solar_accuracy_percent).toFixed(1)+'%'}</b></div></div><h3>Why</h3><p>${this.esc(latest.reason_summary||'Zeus is evaluating the difference.')}</p><h3>Lesson</h3><p>${this.esc(latest.learning_summary||'More matching days are required.')}</p><small>${this.esc(latest.weather_summary||'Weather context unavailable')}</small></article>`:`<article class="panel planning-empty spaced"><ha-icon icon="mdi:brain"></ha-icon><h2>Building the learning loop</h2><p>A daily lesson appears after a genuine pre-day plan has matching measured solar data.</p></article>`}</section>`;}
   wholeHomeLearningMaturity(){
     const planning=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},pl=planning.learning||{};
     const scheduler=this.s('sensor.aion_ems_zeus_scheduler_preview')?.attributes||{};
@@ -9899,7 +9992,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     </div>`;
   }
 
-  planningResultsPage(){const engine=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},rows=Array.isArray(engine.results)?engine.results:[];return `<section class="page planning-page"><div class="page-head"><div><span>PLANNING · RESULTS</span><h1>Plan Results & Learning</h1><p>Persistent pre-day plans compared with measured outcomes.</p></div><div class="badge">${this.esc(engine.stored_plan_count||0)} stored plans</div></div>${rows.length?`<div class="planning-results-list">${rows.map(r=>{const plan=r.plan&&typeof r.plan==='object'?r.plan:null,measured=this.numberValue(r.measured_solar_kwh,0),forecast=plan?this.numberValue(plan.expected_solar_kwh,0):0,delta=r.solar_difference_kwh,accuracy=r.solar_accuracy_percent;return `<article class="panel planning-result-row"><div><span>${this.esc(r.date||'Measured day')}</span><b>${this.kwh(measured)} solar</b></div><div><span>Pre-day plan</span><b>${forecast>0?this.kwh(forecast):'Not stored'}</b></div><div><span>Difference</span><b>${delta==null?'—':`${Number(delta)>=0?'+':''}${Number(delta).toFixed(2)} kWh`}</b></div><div><span>Accuracy</span><b>${accuracy==null?'Collecting':Number(accuracy).toFixed(0)+'%'}</b></div>${plan?`<div class="planning-result-details"><span>Demand ${this.kwh(plan.expected_consumption_kwh)}</span><span>Import ${this.kwh(plan.expected_grid_import_kwh)}</span><span>Export ${this.kwh(plan.expected_grid_export_kwh)}</span><span>Plan confidence ${this.esc(plan.confidence_percent)}%</span><span>Learning evidence ${this.esc(r.learning_evidence_level||'Collecting')}</span><span>Observed comparison only</span></div>`:''}<small>${this.esc(r.learning_summary||'Zeus is collecting matching plan and measured data.')}</small></article>`}).join('')}</div>`:'<article class="panel planning-empty"><ha-icon icon="mdi:database-clock-outline"></ha-icon><h2>Collecting plan results</h2><p>Zeus stores tomorrow’s plan automatically. Results appear after the planned day has measured energy.</p></article>'}</section>`;}
+  planningResultsPage(){const engine=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},rows=Array.isArray(engine.results)?engine.results:[];return `<section class="page planning-page"><div class="page-head"><div><span>PLANNING · RESULTS</span><h1>Plan Results & Learning</h1><p>Persistent pre-day plans compared with measured outcomes.</p></div><div class="badge">${this.esc(engine.stored_plan_count||0)} stored plans</div></div>${rows.length?`<div class="planning-results-list">${rows.map(r=>{const plan=r.plan&&typeof r.plan==='object'?r.plan:null,forecastFields=r.comparison_forecast||plan,measured=this.evidenceEnergy(r.measured_solar_kwh),forecast=this.evidenceEnergy(forecastFields?.expected_solar_kwh),delta=measured===null||forecast===null?null:measured-forecast,accuracy=delta===null?null:this.evidenceNumber(r.solar_accuracy_percent);return `<article class="panel planning-result-row"><div><span>${this.esc(r.date||'Measured day')}</span><b>${measured==null?'—':this.kwh(measured)} solar</b></div><div><span>Pre-day plan</span><b>${forecast!==null?this.kwh(forecast):'Not stored'}</b></div><div><span>Difference</span><b>${delta==null?'—':`${Number(delta)>=0?'+':''}${Number(delta).toFixed(2)} kWh`}</b></div><div><span>Accuracy</span><b>${accuracy==null?'Collecting':Number(accuracy).toFixed(0)+'%'}</b></div>${plan?`<div class="planning-result-details"><span>Demand ${this.evidenceEnergy(forecastFields.expected_consumption_kwh)===null?'—':this.kwh(forecastFields.expected_consumption_kwh)}</span><span>Import ${this.evidenceEnergy(forecastFields.expected_grid_import_kwh)===null?'—':this.kwh(forecastFields.expected_grid_import_kwh)}</span><span>Export ${this.evidenceEnergy(forecastFields.expected_grid_export_kwh)===null?'—':this.kwh(forecastFields.expected_grid_export_kwh)}</span><span>Plan confidence ${this.esc(plan.confidence_percent)}%</span><span>Learning evidence ${this.esc(r.learning_evidence_level||'Collecting')}</span><span>Observed comparison only</span></div>`:''}<small>${this.esc(r.learning_summary||'Zeus is collecting matching plan and measured data.')}</small></article>`}).join('')}</div>`:'<article class="panel planning-empty"><ha-icon icon="mdi:database-clock-outline"></ha-icon><h2>Collecting plan results</h2><p>Zeus stores tomorrow’s plan automatically. Results appear after the planned day has measured energy.</p></article>'}</section>`;}
 
   forecastExplorerPanel(f={},accuracy={}){
     const explorer=this.s('sensor.aion_ems_zeus_forecast_explorer_data')?.attributes||{};
@@ -9912,12 +10005,12 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const planDaily=planResults.filter(r=>r&&r.date&&r.plan).map(r=>({
       date:String(r.date),
       forecast_created_at:r.plan?.generated_at||r.plan?.created_at||null,
-      solar_forecast_kwh:Number(r.plan?.expected_solar_kwh),
-      solar_actual_kwh:Number(r.measured_solar_kwh),
-      solar_error_kwh:Number(r.solar_difference_kwh),
-      home_forecast_kwh:Number(r.plan?.expected_consumption_kwh),
-      home_actual_kwh:Number(r.measured_home_kwh),
-      home_error_kwh:Number(r.home_difference_kwh),
+      solar_forecast_kwh:(r.comparison_forecast||r.plan)?.expected_solar_kwh,
+      solar_actual_kwh:r.measured_solar_kwh,
+      solar_error_kwh:r.solar_difference_kwh,
+      home_forecast_kwh:(r.comparison_forecast||r.plan)?.expected_consumption_kwh,
+      home_actual_kwh:r.measured_home_kwh,
+      home_error_kwh:r.home_difference_kwh,
       evidence_source:'planning_engine_completed_plan'
     }));
     const dailyByDate=new Map();
@@ -9933,7 +10026,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const pad=n=>String(n).padStart(2,'0'),key=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
     const parse=v=>{const d=v?new Date(`${String(v).slice(0,10)}T12:00:00`):new Date();return Number.isFinite(d.getTime())?d:new Date();};
     const anchor=parse(this._forecastExplorerDate||key(new Date())),anchorKey=key(anchor),todayKey=key(new Date());
-    const n=v=>{const x=Number(v);return Number.isFinite(x)?x:null;};
+    const n=v=>this.evidenceEnergy(v);
     const uncertainty=Math.max(0,n(explorer.uncertainty_band_percent)??n(f.forecast_quality?.uncertainty_band_percent)??0);
     const dailySolarMae=n(explorer.daily_accuracy?.solar_kwh?.mean_absolute_error_kwh),dailyHomeMae=n(explorer.daily_accuracy?.home_kwh?.mean_absolute_error_kwh);
     const hourlySolarMae=n(explorer.hourly_error?.solar?.mean_absolute_error),hourlyHomeMae=n(explorer.hourly_error?.home?.mean_absolute_error);
@@ -10025,9 +10118,171 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       <p class="data-note">Diagnostic only. Each point represents paired half-hour measurements, not a future irradiance forecast. No change to Zeus prediction or control.</p></article>`;
   }
 
+  officialForecastView(){
+    const entity=this.s('sensor.aion_ems_zeus_forecast');
+    const attributes=entity?.attributes||{};
+    const mode=['v2','legacy','adaptive'].includes(attributes.forecast_engine_mode)
+      ? attributes.forecast_engine_mode : null;
+    return {attributes,mode,state:entity?.state};
+  }
+
+  shadowCollectionDetails(diagnostics){
+    if(!diagnostics)return '';
+    const value=v=>this.esc(String(v??'—'));
+    const progress=diagnostics.prospective_scored_days==null?'—':
+      `${value(diagnostics.prospective_scored_days)} / ${value(diagnostics.prospective_required_days)}`;
+    const fields=[
+      ['Collection status',value(diagnostics.status)],
+      ['Latest reason',value(diagnostics.reason)],
+      ['Recorder issue',value(diagnostics.recorder_issue)],
+      ['Last attempted refresh',value(diagnostics.last_attempted_refresh)],
+      ['Last successful refresh',value(diagnostics.last_successful_refresh)],
+      ['Captured forecasts',value(diagnostics.captured_forecast_count)],
+      ['Paired training-window days',value(diagnostics.paired_training_days)],
+      ['Prospective validation',value(diagnostics.prospective_status)],
+      ['Consecutive scored days',progress],
+      ['Pending prospective trials',value(diagnostics.prospective_pending_days)],
+    ];
+    return `<details class="panel spaced"><summary>Forecast shadow collection diagnostics</summary>
+      <dl>${fields.map(([label,text])=>`<dt>${label}</dt><dd>${text}</dd>`).join('')}</dl></details>`;
+  }
+
+  productionSolarForecast(official,now=new Date(),sections={}){
+    const f=official.attributes;
+    const tr=(en,de)=>this._zeusLanguage==='de'?de:en;
+    const esc=v=>this.esc(String(v));
+    const finite=v=>typeof v==='number'&&Number.isFinite(v);
+    const energy=v=>finite(v)&&v>=0?v:null;
+    const fmt=(v,unit='kWh')=>finite(v)?esc(new Intl.NumberFormat(this._zeusLanguage==='de'?'de':'en',{maximumFractionDigits:2}).format(v)+' '+unit):'—';
+    const item=(label,value)=>`<div class="zp-metric"><small>${esc(label)}</small><strong>${value}</strong></div>`;
+    const today=this.forecastLabDayKey(now);
+    const dateAt=i=>new Date(Date.parse(today+'T00:00:00Z')+i*86400000).toISOString().slice(0,10);
+    const issued=typeof f.rolling_horizon_started_at==='string'?Date.parse(f.rolling_horizon_started_at):NaN;
+    const age=now.getTime()-issued;
+    const fresh=official.mode==='v2'&&official.state==='Ready'&&age>=0&&age<=1800000;
+    const days=Array.isArray(f.daily_forecast)?f.daily_forecast:[];
+    const readDay=date=>{
+      const rows=days.filter(row=>row?.date===date);
+      return fresh&&rows.length===1?rows[0]:null;
+    };
+    const outlook=Array.from({length:7},(_,i)=>({date:dateAt(i),value:energy(readDay(dateAt(i))?.expected_solar_kwh)}));
+    const total=outlook.every(row=>row.value!==null)?outlook.reduce((sum,row)=>sum+row.value,0):null;
+    const actual=this.s('sensor.aion_ems_zeus_solar_daily_authority_audit')?.attributes||{};
+    const measured=actual.local_date===today&&actual.canonical_row_date===today&&actual.canonical_source&&[
+      'mapped_true_pv_daily_energy','mapped_daily_energy','measured_daily_energy',
+      'home_assistant_energy_source_set_statistics','home_assistant_energy_statistics',
+    ].includes(actual.canonical_method)?energy(actual.canonical_solar_kwh):null;
+    const status=fresh?tr('Current','Aktuell'):official.mode==='v2'&&official.state==='Ready'&&age>1800000
+      ?tr('Stale · awaiting update','Veraltet · Aktualisierung ausstehend'):tr('Unavailable','Nicht verfügbar');
+    const stamp=Number.isFinite(issued)?esc(new Intl.DateTimeFormat(this._zeusLanguage==='de'?'de':'en',
+      {dateStyle:'medium',timeStyle:'short',timeZone:this._hass?.config?.time_zone}).format(issued)):'—';
+    const pv=this.s('sensor.aion_ems_zeus_registry_summary')?.attributes?.home_settings?.pv_arrays;
+    const arrays=Array.isArray(pv)?pv.filter(a=>a&&typeof a==='object'):[];
+    const evidence=f.production_forecast_evidence||{};
+    const chart=evidence.irradiance||{};
+    const loc=this.s('sensor.aion_ems_zeus_local_weather_observation')?.attributes||{};
+    const weather=[
+      ['outdoor_temperature',tr('Outdoor temperature','Aussentemperatur')],
+      ['humidity',tr('Humidity','Luftfeuchtigkeit')],
+      ['wind_speed',tr('Wind speed','Windgeschwindigkeit')],
+      ['pressure',tr('Atmospheric pressure','Luftdruck')],
+      ['rain_rate',tr('Rain rate','Regenrate')],
+    ];
+    const obs=loc.enabled===true?weather.map(([key,label])=>{
+      const row=loc.observations?.[key]||(key==='outdoor_temperature'?loc.observations?.temperature:null);
+      return item(label,row?.available===true&&finite(row.value)?fmt(row.value,row.unit||''):'—');
+    }).join(''):'';
+    const series=[
+      ['Open-Meteo',chart.open_meteo,'#65c4fb'],
+      ['MeteoSwiss',chart.secondary,'#f6c34b'],
+      [tr('Local station','Lokale Wetterstation'),chart.observed,'#83deaf'],
+    ].map(([name,rows,color])=>({name,color,rows:chart.date===today&&Array.isArray(rows)
+      ?rows.filter(p=>Array.isArray(p)&&finite(p[0])&&p[0]>=0&&p[0]<=25&&energy(p[1])!==null):[]}))
+      .filter(s=>s.rows.length);
+    const hours=[23,24,25].includes(chart.hours)?chart.hours:24;
+    const max=Math.max(100,...series.flatMap(s=>s.rows.map(p=>p[1])));
+    const lines=series.map(s=>{
+      const rows=[...s.rows].sort((a,b)=>a[0]-b[0]);
+      const path=rows.map(([h,v],i)=>`${i&&h-rows[i-1][0]===1?'L':'M'}${40+h/hours*520} ${113-v/max*92}`).join(' ');
+      return `<path d="${path}" fill="none" stroke="${s.color}" stroke-width="1.5"/>`;
+    }).join('');
+    const points=series.flatMap(s=>s.rows.map(([hour,value])=>
+      `<circle cx="${40+hour/hours*520}" cy="${113-value/max*92}" r="2.7" fill="${s.color}"><title>${esc(s.name)} · +${hour} h · ${value} W/m²</title></circle>`)).join('');
+    const compare=evidence.comparison||{};
+    const history=(Array.isArray(evidence.history)?evidence.history:[]).filter(row=>
+      row&&row.date_local<today&&energy(row.v2_kwh)!==null&&energy(row.actual_kwh)!==null);
+    const learning=f.shadow_collection||{};
+    const count=(v,max=Infinity)=>Number.isInteger(v)&&v>=0?esc(Math.min(v,max)):'—';
+    const learningText={
+      disabled:tr('Collection is off','Datenerfassung ist aus'),
+      waiting:tr('Waiting for eligible data','Warte auf geeignete Daten'),
+      collecting:tr('Collecting learning data','Lerndaten werden gesammelt'),
+    };
+    const learningStatus=learning.reason==='insufficient_contiguous_coverage'?learningText.collecting:learningText[learning.status];
+    return `<div class="zeus-production-forecast">
+      <style>
+        .zeus-production-forecast{display:grid;gap:12px;min-width:0;margin-bottom:16px}
+        .zeus-production-forecast .panel{min-width:0;margin:0;padding:16px;overflow-wrap:anywhere}
+        .zeus-production-forecast h2,.zeus-production-forecast h3{margin:0 0 10px}
+        .zp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px}
+        .zp-metric{display:grid;gap:5px;min-width:0;background:var(--surface2,#1b2631);border-radius:10px;padding:10px}
+        .zp-metric small,.zp-note{color:var(--muted,#b8c5d4)}.zp-metric strong{font-variant-numeric:tabular-nums}
+        .zp-primary .zp-metric:nth-child(n+2):nth-child(-n+5) strong{font-size:clamp(20px,2.4vw,32px);color:var(--accent2,#65c4fb)}
+        .zp-week-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px}.zp-day{border:1px solid var(--line,#304454);padding:12px;border-radius:12px;background:var(--surface2,#1b2631);min-width:0}.zp-day:first-child{border-color:#4a9c82}.zp-day>strong{display:block;font-size:22px;margin:8px 0}.zp-day small{display:block;color:var(--muted)}.zp-day .zp-flow{display:flex;justify-content:space-between;gap:6px;font-size:12px;margin-top:6px}.zp-day ha-icon{float:right;color:#f6c34b}.zp-progress{display:grid;gap:6px;margin-top:12px}.zp-progress progress{width:100%;height:12px;accent-color:#65cdb0}.zp-legend{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;margin:8px 0}.zp-legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}.zp-advanced-group{border:1px solid var(--line);border-radius:12px;padding:12px;min-width:0}.zp-advanced-group>summary{cursor:pointer;font-weight:700}.zp-advanced-group[open]>summary{margin-bottom:12px}
+        .zp-irradiance{width:100%;max-height:220px;display:block}.zp-history{width:100%;table-layout:fixed;text-align:left}
+        .zp-history td,.zp-history th{padding:4px;overflow-wrap:anywhere}
+      </style>
+      <section class="panel zp-primary" aria-label="${esc(tr('Official solar forecast','Offizielle Solarprognose'))}">
+        <h2>${esc(tr('Solar forecast','Solarprognose'))}</h2><div class="zp-grid">
+          ${item(tr('Official engine','Offizielles Modell'),official.mode==='v2'?'Zeus V2':'—')}
+          ${item(tr('Today · expected total','Heute · erwartet gesamt'),fmt(outlook[0].value))}
+          ${item(tr('Today · measured','Heute · gemessen'),fmt(measured))}
+          ${item(tr('Today · remaining','Heute · verbleibend'),fmt(energy(readDay(today)?.expected_solar_remaining_kwh)))}
+          ${item(tr('Tomorrow · expected','Morgen · erwartet'),fmt(outlook[1].value))}
+          ${item(tr('Forecast status','Prognosestatus'),esc(status))}
+        </div><p class="zp-note">${esc(tr('Forecast updated','Prognose aktualisiert'))} · ${stamp}</p>
+      </section>
+      ${sections.curve||''}
+      <section class="panel" aria-label="7-DAY OUTLOOK"><h3>${esc(tr('Seven-day solar outlook','Sieben-Tage-Solarausblick'))}</h3><div class="zp-week-grid">
+        ${outlook.map((row,i)=>{const d=readDay(row.date);const label=(i===0?tr('Today','Heute'):i===1?tr('Tomorrow','Morgen'):new Intl.DateTimeFormat(this._zeusLanguage==='de'?'de':'en',{weekday:'long',timeZone:'UTC'}).format(new Date(row.date+'T12:00:00Z')))+' · '+row.date;const c=String(d?.condition||'').toLowerCase();const icon=c.includes('rain')?'mdi:weather-rainy':c.includes('snow')?'mdi:weather-snowy':c.includes('cloud')?'mdi:weather-partly-cloudy':c.includes('fog')?'mdi:weather-fog':c.includes('sun')||c==='clear'?'mdi:weather-sunny':'mdi:weather-cloudy-alert';return `<article class="zp-day">${d?`<ha-icon icon="${icon}"></ha-icon>`:''}<small>${esc(label)}</small><strong>${fmt(row.value)}</strong>${d&&energy(d.solar_range_low_kwh)!==null&&energy(d.solar_range_high_kwh)!==null?`<small>${fmt(d.solar_range_low_kwh)} – ${fmt(d.solar_range_high_kwh)}</small>`:''}${[[tr('Home','Haus'),d?.expected_consumption_kwh],[tr('Import','Bezug'),d?.expected_grid_import_kwh],[tr('Export','Einspeisung'),d?.expected_grid_export_kwh]].map(([n,v])=>`<div class="zp-flow"><span>${esc(n)}</span><b>${fmt(energy(v))}</b></div>`).join('')}${d&&finite(d.weather_coverage_percent)?`<small>${esc(tr('Weather coverage','Wetterabdeckung'))} · ${esc(d.weather_coverage_percent)}%</small>`:''}</article>`}).join('')}
+      </div><p class="zp-note">${esc(tr('Seven-day total','Summe für sieben Tage'))} · ${fmt(total)}${total===null?' · '+esc(tr('Requires seven available days','Erfordert sieben verfügbare Tage')):''}</p></section>
+      <section class="panel"><h3>${esc(tr('PV arrays','PV-Anlagen'))}</h3>
+        <div class="zp-grid">${arrays.map((array,i)=>item(array.name||tr('Array','Anlage')+' '+(i+1),fmt(energy(array.capacity_kwp),'kWp'))).join('')}</div>
+        <p class="zp-note">${esc(arrays.length?tr('V2 reports site-wide production. Experimental array estimates are available in Forecast Lab when supported.','V2 meldet die Gesamtproduktion. Experimentelle Anlagenprognosen stehen bei verfügbarer Datengrundlage im Forecast Lab bereit.'):tr('No PV arrays configured','Keine PV-Anlagen konfiguriert'))}</p>
+      </section>
+      <section class="panel"><h3>${esc(tr('Solar irradiance and weather','Sonneneinstrahlung und Wetter'))}</h3>
+        ${series.length?`<p class="zp-note">${esc(chart.date)} · W/m² · ${series.map(s=>esc(s.name)).join(' / ')}</p>
+          <svg class="zp-irradiance" viewBox="0 0 590 144" role="img" aria-label="${esc(tr('Hourly irradiance','Stündliche Einstrahlung'))}">
+          <path d="M40 20V113H560" fill="none" stroke="currentColor" opacity=".5"/><text x="2" y="24" fill="currentColor">${Math.ceil(max)}</text>${[0,6,12,18,hours].filter(h=>h<=hours).map(h=>`<path d="M${40+h/hours*520} 20V113" stroke="currentColor" opacity=".12"/><text x="${40+h/hours*520}" y="130" text-anchor="middle" font-size="8" fill="currentColor">${h}h</text>`).join('')}${lines}${points}</svg><div class="zp-legend">${series.map(s=>`<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div>`:
+          `<p class="zp-note">${esc(tr('No current-day irradiance series available','Keine Einstrahlungsreihe für heute verfügbar'))}</p>`}
+        ${obs?`<div class="zp-grid">${obs}</div>`:`<p class="zp-note">${esc(tr('Local weather station is optional','Die lokale Wetterstation ist optional'))}</p>`}
+      </section>
+      ${sections.flexible||''}
+      ${sections.explorer||''}
+      <section class="panel"><h3>${esc(tr('Forecast performance','Prognosegüte'))}</h3><div class="zp-grid">
+        ${item(tr('Matched days','Verglichene Tage'),count(compare.paired_days))}
+        ${item('MAE',fmt(compare.v2_mae))}${item('RMSE',fmt(compare.v2_rmse))}
+        ${item(tr('Bias · forecast minus actual','Abweichung · Prognose minus Messung'),fmt(compare.v2_bias))}
+        </div><p class="zp-note">${esc(tr('Archived V2 forecasts paired with verified completed-day solar measurements.','Archivierte V2-Prognosen mit geprüften Messwerten abgeschlossener Tage.'))}</p>
+        ${history.length?`<details><summary>${esc(tr('Forecast versus actual history','Verlauf · Prognose und Messung'))}</summary><table class="zp-history">
+          <thead><tr><th>${esc(tr('Date','Datum'))}</th><th>V2</th><th>${esc(tr('Actual','Gemessen'))}</th></tr></thead>
+          <tbody>${history.map(row=>`<tr><td>${esc(row.date_local)}</td><td>${fmt(row.v2_kwh)}</td><td>${fmt(row.actual_kwh)}</td></tr>`).join('')}</tbody></table></details>`:''}
+      </section>
+      <section class="panel"><h3>Adaptive Intelligence</h3><div class="zp-grid">
+        ${item(tr('Learning status','Lernstatus'),esc(learningStatus||tr('Learning data unavailable','Lerndaten nicht verfügbar')))}
+        ${item(tr('Captured forecasts','Erfasste Prognosen'),count(learning.captured_forecast_count))}
+        ${item(tr('Paired training days','Gepaarte Trainingstage'),count(learning.paired_training_days,21)+' / 21')}
+        ${item(tr('Consecutive scored days','Aufeinanderfolgende bewertete Tage'),count(learning.prospective_scored_days,7)+' / 7')}
+        ${item(tr('Operating engine','Aktives Modell'),official.mode==='v2'?'Zeus V2':'—')}
+        ${item(tr('Adaptive promotion','Adaptive Freigabe'),esc(tr('Inactive','Inaktiv')))}
+        </div>${[[tr('Paired training days','Gepaarte Trainingstage'),learning.paired_training_days,21],[tr('Consecutive scored days','Aufeinanderfolgende bewertete Tage'),learning.prospective_scored_days,7]].map(([label,v,limit])=>`<div class="zp-progress"><small>${esc(label)} · ${count(v,limit)} / ${limit}</small>${Number.isInteger(v)&&v>=0?`<progress aria-label="${esc(label)}" max="${limit}" value="${Math.min(v,limit)}"></progress>`:''}</div>`).join('')}<p class="zp-note">${esc(tr('Last successful learning refresh','Letzte erfolgreiche Lernaktualisierung'))} · ${esc(this.fmtDateTime(learning.last_successful_refresh))}</p>
+      </section>
+    </div>`;
+  }
+
   intelligencePage(){
-    if(!this._irradianceLearningLoaded&&!this._irradianceLearningLoading)queueMicrotask(()=>this.ensureSolarIrradianceLearning());
-    const f=this.s('sensor.aion_ems_zeus_forecast')?.attributes||{},accuracy=this.s('sensor.aion_ems_zeus_prediction_accuracy')?.attributes||{},planning=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},learning=planning.learning||{},adaptive=f.adaptive_correction||{},contextual=f.contextual_calibration||{},energyPlan=f.energy_plan||{},batteryPlan=energyPlan.battery||{},flexWindows=Array.isArray(energyPlan.flexible_load_windows)?energyPlan.flexible_load_windows:[],days=Array.isArray(f.daily_forecast)?f.daily_forecast:[],curve=Array.isArray(f.forecast_curve_24h)?f.forecast_curve_24h:[],windows=Array.isArray(f.surplus_windows)?f.surplus_windows:[],risks=Array.isArray(f.risk_flags)?f.risk_flags:[],q=f.forecast_quality||{},range=f.solar_range_next_24h||{},range2=f.solar_range_following_24h||{},weather=f.weather||{};
+    const official=this.officialForecastView();
+    const f=official.attributes,accuracy=this.s('sensor.aion_ems_zeus_prediction_accuracy')?.attributes||{},planning=this.s('sensor.aion_ems_zeus_planning_engine')?.attributes||{},learning=planning.learning||{},adaptive=f.adaptive_correction||{},contextual=f.contextual_calibration||{},energyPlan=f.energy_plan||{},batteryPlan=energyPlan.battery||{},flexWindows=Array.isArray(energyPlan.flexible_load_windows)?energyPlan.flexible_load_windows:[],days=Array.isArray(f.daily_forecast)?f.daily_forecast:[],curve=Array.isArray(f.forecast_curve_24h)?f.forecast_curve_24h:[],windows=Array.isArray(f.surplus_windows)?f.surplus_windows:[],risks=Array.isArray(f.risk_flags)?f.risk_flags:[],q=f.forecast_quality||{},range=f.solar_range_next_24h||{},range2=f.solar_range_following_24h||{},weather=f.weather||{};
     const regionalWeather=this.s('sensor.aion_ems_zeus_weather_context')?.attributes||{},localWeather=this.s('sensor.aion_ems_zeus_local_weather_observation')?.attributes||{},localObs=localWeather.observations||{};
     const solarDiag=days.find(d=>d.label==='Tomorrow')?.solar_forecast_diagnostics||days[1]?.solar_forecast_diagnostics||null;
     const diagValue=(v,suffix='')=>v==null?'Unavailable':`${this.esc(String(v))}${suffix}`;
@@ -10035,9 +10290,9 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const audit=solarDiag?.hourly_pipeline_audit||null;
 
     const attenuation=solarDiag?.attenuation_sensitivity||null;
-    const activeForecastMode=(this.s('sensor.aion_ems_zeus_registry_summary')?.attributes?.home_settings?.solar_forecast_engine_mode||this.s('sensor.aion_ems_zeus_settings_api')?.attributes?.home_settings?.solar_forecast_engine_mode||solarDiag?.forecast_correction_candidate?.active_engine_mode||'legacy');
+    const activeForecastMode=(official.mode||this.s('sensor.aion_ems_zeus_registry_summary')?.attributes?.home_settings?.solar_forecast_engine_mode||this.s('sensor.aion_ems_zeus_settings_api')?.attributes?.home_settings?.solar_forecast_engine_mode||solarDiag?.forecast_correction_candidate?.active_engine_mode||'legacy');
     const correctionCandidate=solarDiag?.forecast_correction_candidate||null;
-    const correctionCandidateHtml=correctionCandidate?`<article class="panel spaced"><div class="section-title"><div><span>${activeForecastMode==='v2'?'FORECAST V2 · ACTIVE':'FORECAST V2 · AVAILABLE'}</span><h2>Forecast correction candidate · Tomorrow</h2><small>Recent measured PV upper-envelope baseline with weather attenuation and overcast safeguards. ${activeForecastMode==='v2'?'V2 is selected for forecast planning.':'Legacy is active; V2 is available by opt-in.'}</small></div></div><div class="metric-grid"><div class="metric"><span>Legacy (same forecast hours)</span><b>${diagValue(correctionCandidate.current_pipeline_kwh,' kWh')}</b></div><div class="metric"><span>Experimental candidate</span><b>${correctionCandidate.weather_hours===0?'Unavailable — no weather':diagValue(correctionCandidate.candidate_kwh,' kWh')}</b></div><div class="metric"><span>Target date</span><b>${this.esc(correctionCandidate.target_date||'Unavailable')}</b></div><div class="metric"><span>Weather hours</span><b>${diagValue(correctionCandidate.weather_hours)} / ${diagValue(correctionCandidate.weather_hours_expected)}</b></div></div><p class="data-note">${correctionCandidate.weather_hours===0?'<strong style="color:#ffb86b">Warning: 0 matched weather hours. Legacy is an unverified historical fallback, not a trustworthy tomorrow forecast.</strong> ':''}Status: ${this.esc(correctionCandidate.status||'Unavailable')}. V2 candidate and Legacy are compared using the same forecast hours. Weather coverage is not forecast accuracy. Legacy remains the default. Switching V2 affects planning forecasts; controls still obey existing permissions.</p><div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><label>Forecast engine <select id="zeus-forecast-engine-mode"><option value="legacy" ${activeForecastMode!=='v2'?'selected':''}>Current Zeus (Legacy)</option><option value="v2" ${activeForecastMode==='v2'?'selected':''}>Zeus Forecast V2 (opt-in)</option></select></label><button id="zeus-save-forecast-engine" class="primary">Apply forecast engine</button></div></article>`:'';
+    const correctionCandidateHtml=correctionCandidate?`<article class="panel spaced"><div class="section-title"><div><span>${activeForecastMode==='v2'?'FORECAST V2 · ACTIVE':'FORECAST V2 · AVAILABLE'}</span><h2>Forecast correction candidate · Tomorrow</h2><small>Recent measured PV upper-envelope baseline with weather attenuation and overcast safeguards. ${activeForecastMode==='v2'?'V2 is selected for forecast planning.':'Legacy is active; V2 is available by opt-in.'}</small></div></div><div class="metric-grid"><div class="metric"><span>Legacy (same forecast hours)</span><b>${diagValue(correctionCandidate.current_pipeline_kwh,' kWh')}</b></div><div class="metric"><span>Experimental candidate</span><b>${correctionCandidate.weather_hours===0?'Unavailable — no weather':diagValue(correctionCandidate.candidate_kwh,' kWh')}</b></div><div class="metric"><span>Target date</span><b>${this.esc(correctionCandidate.target_date||'Unavailable')}</b></div><div class="metric"><span>Weather hours</span><b>${diagValue(correctionCandidate.weather_hours)} / ${diagValue(correctionCandidate.weather_hours_expected)}</b></div></div><p class="data-note">${correctionCandidate.weather_hours===0?'<strong style="color:#ffb86b">Warning: 0 matched weather hours. Legacy is an unverified historical fallback, not a trustworthy tomorrow forecast.</strong> ':''}Status: ${this.esc(correctionCandidate.status||'Unavailable')}. V2 candidate and Legacy are compared using the same forecast hours. Weather coverage is not forecast accuracy. V2 is the default for this experimental release. Explicit Legacy selection remains available; controls still obey existing permissions.</p><div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><label>Forecast engine <select id="zeus-forecast-engine-mode"><option value="legacy" ${activeForecastMode!=='v2'?'selected':''}>Zeus Legacy</option><option value="v2" ${activeForecastMode==='v2'?'selected':''}>Zeus Forecast V2</option></select></label><button id="zeus-save-forecast-engine" class="primary">Apply forecast engine</button></div></article>`:'';
     const attenuationHtml=attenuation?`<article class="panel spaced"><div class="section-title"><div><span>EXPERIMENTAL · READ-ONLY</span><h2>Cloud attenuation sensitivity · Tomorrow</h2><small>Same historical hourly baseline and calibration. No production or control changes.</small></div></div><div class="metric-grid">${[['Current pipeline',attenuation.production_pipeline_kwh],['Moderate (÷150)',attenuation.moderate_kwh],['Lighter (÷200)',attenuation.lighter_kwh],['Very light (÷250)',attenuation.very_light_kwh],['No weather attenuation',attenuation.unattenuated_kwh]].map(([label,value])=>`<div class="metric"><span>${label}</span><b>${diagValue(value,' kWh')}</b></div>`).join('')}</div><p class="data-note">Numeric cloud hours: ${diagValue(attenuation.numeric_cloud_hours)} · Condition-only hours: ${diagValue(attenuation.condition_only_hours)} · Missing weather hours: ${diagValue(attenuation.missing_weather_hours)} · Invalid rows: ${diagValue(attenuation.invalid_rows)}</p><p class="data-note">Current factor: ${this.esc(attenuation.weather_factor_formula||'Unavailable')}. These values are sensitivity scenarios, not validated production forecasts. Compare only forecasts captured at the same time and target date.</p></article>`:'';
     const sampling=solarDiag?.baseline_sampling_audit||null;
     const samplingRows=Array.isArray(sampling?.hourly)?sampling.hourly:[];
@@ -10057,7 +10312,6 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const weatherIcon=c=>{c=String(c||'').toLowerCase();return c.includes('rain')?'mdi:weather-rainy':c.includes('snow')?'mdi:weather-snowy':c.includes('cloud')?'mdi:weather-partly-cloudy':c.includes('fog')?'mdi:weather-fog':c.includes('lightning')?'mdi:weather-lightning':'mdi:weather-sunny'};
     const rangeText=r=>r&&r.low_kwh!=null?`${Number(r.low_kwh).toFixed(1)}–${Number(r.high_kwh).toFixed(1)} kWh`:'Range collecting';
     const curveHtml=curve.length?`<div class="zf-curve">${curve.map(x=>{const solar=Math.max(3,n(x.solar_power_w,0)/maxCurve*100),home=Math.max(3,n(x.house_power_w,0)/maxCurve*100),t=String(x.time||'').slice(11,16);return `<div class="zf-curve-slot"><div class="zf-bars"><i class="solar" style="--h:${solar}%"></i><i class="home" style="--h:${home}%"></i></div><span>${this.esc(t)}</span></div>`}).join('')}</div>`:'<div class="empty">Hourly curve appears after Zeus has enough forecast evidence.</div>';
-    const dayHtml=days.length?days.map((d,idx)=>`<article class="zf-day ${idx===0?'today':''}"><div class="zf-day-head"><div><span>${this.esc(d.label||d.date)}</span><small>${this.esc(String(d.date||''))}</small></div><ha-icon icon="${weatherIcon(d.condition)}"></ha-icon></div><b>${this.kwh(d.expected_solar_kwh)}</b><div class="zf-day-range">${d.solar_range_low_kwh!=null?`${Number(d.solar_range_low_kwh).toFixed(1)}–${Number(d.solar_range_high_kwh).toFixed(1)} kWh`:'Range collecting'}</div><div class="zf-day-metrics"><span>Home <strong>${this.kwh(d.expected_consumption_kwh)}</strong></span><span>Import <strong>${this.kwh(d.expected_grid_import_kwh)}</strong></span><span>Export <strong>${this.kwh(d.expected_grid_export_kwh)}</strong></span></div><div class="zf-quality"><i style="--w:${Math.max(2,Math.min(100,n(d.quality_percent,quality)))}%"></i><small>${this.esc(d.quality_label||qLabel)} · weather ${pct(d.weather_coverage_percent)}</small></div></article>`).join(''):'<div class="empty">7-day outlook appears after Zeus collects history.</div>';
     const windowHtml=windows.length?windows.map((w,idx)=>`<div class="zf-window"><div class="zf-window-rank">${idx+1}</div><div><span>${idx===0?'BEST ENERGY WINDOW':'SURPLUS WINDOW'}</span><b>${this.esc(w.label||'—')}</b><small>${this.kwh(w.expected_surplus_energy_kwh)} predicted surplus over 2h</small></div><strong>${this.watts(w.expected_surplus_power_w)}</strong></div>`).join(''):'<div class="compact-empty"><ha-icon icon="mdi:weather-sunset"></ha-icon><div><b>No strong surplus window yet</b><p>Zeus is still collecting or the next 24 hours do not contain a supported solar surplus.</p></div></div>';
     const flexibleHtml=flexWindows.length?flexWindows.slice(0,5).map(x=>`<div class="zf-window"><div class="zf-window-rank"><ha-icon icon="mdi:power-plug"></ha-icon></div><div><span>${this.esc(x.status||'PLANNING')}</span><b>${this.esc(x.name||'Flexible load')}</b><small>${this.esc(x.window||'No supported window')} · ${this.esc(x.fit_percent??0)}% forecast fit</small></div><strong>${this.watts(x.required_power_w)}</strong></div>`).join(''):'<div class="compact-empty"><ha-icon icon="mdi:progress-clock"></ha-icon><div><b>Flexible-load planning is collecting</b><p>Add rated power/runtime to registered devices or a Switch Hub surplus threshold to receive device-specific forecast windows.</p></div></div>';
     const riskHtml=risks.length?risks.map(x=>`<div class="zf-risk ${this.esc(x.severity||'info')}"><ha-icon icon="${x.severity==='warning'?'mdi:alert-outline':'mdi:information-outline'}"></ha-icon><span>${this.esc(x.text||'')}</span></div>`).join(''):'<div class="zf-risk good"><ha-icon icon="mdi:check-circle-outline"></ha-icon><span>No material forecast evidence gaps detected.</span></div>';
@@ -10080,7 +10334,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     }
     const deltaText=(v,suffix='')=>v==null?'—':`${v>=0?'+':''}${v.toFixed(1)}${suffix}`;
     const localWeatherPanel=localWeather.enabled?`<article class="panel spaced zf-local-weather"><div class="section-title"><div><span>LOCAL WEATHER VERIFICATION</span><h2>Regional forecast vs on-site reality</h2></div><ha-icon icon="mdi:home-search-outline"></ha-icon></div><div class="zf-local-weather-grid"><div><span>Regional condition</span><b>${this.esc(regionalWeather.condition||'—')}</b><small>${regionalTemp==null?'Temperature unavailable':`${regionalTemp.toFixed(1)} ${this.esc(regionalWeather.temperature_unit||'°C')}`}</small></div><div><span>Local temperature</span><b>${localTemp==null?'—':`${localTemp.toFixed(1)} ${this.esc(obsUnit('temperature'))}`}</b><small>vs regional ${deltaText(tempDelta,'°')}</small></div><div><span>Local humidity</span><b>${localHumidity==null?'—':`${localHumidity.toFixed(0)} ${this.esc(obsUnit('humidity'))}`}</b><small>${humidityDelta==null?'Regional comparison unavailable':`Δ ${deltaText(humidityDelta,' pp')}`}</small></div><div><span>Local irradiance</span><b>${localIrr==null?'—':`${localIrr.toFixed(1)} ${this.esc(obsUnit('solar_radiation'))}`}</b><small>Measured at the site</small></div><div><span>Local wind / rain</span><b>${localWind==null?'—':`${localWind.toFixed(1)} ${this.esc(obsUnit('wind_speed'))}`}</b><small>${localRain==null?'Rain unavailable':`Rain ${localRain.toFixed(1)} ${this.esc(obsUnit('rain_rate'))}`}</small></div><div><span>PV forecast now</span><b>${expectedSolarNow==null?'—':this.watts(expectedSolarNow)}</b><small>Actual ${this.watts(liveSolar)}${pvErrorPct==null?'':` · Δ ${pvErrorPct>=0?'+':''}${pvErrorPct.toFixed(0)}%`}</small></div></div><div class="zf-local-assessment ${localTone}"><ha-icon icon="${localTone==='warning'?'mdi:weather-cloudy-alert':'mdi:check-decagram-outline'}"></ha-icon><p>${this.esc(localAssessment)}</p></div><p class="data-note">On-site station data is measured evidence. It verifies and explains forecast performance but never silently replaces the regional/online forecast authority.</p></article>`:'';
-    const bestFlexible=flexWindows[0]||{},bestSurplus=windows[0]||{};
+    const bestFlexible=flexWindows.find(x=>Number(x.fit_percent)>0)||{},bestSurplus=windows.find(x=>Number(x.expected_surplus_power_w)>0)||{};
     const batteryFullAt=batteryPlan.reaches_100_at?this.friendlyTime(batteryPlan.reaches_100_at):'Not expected';
     const battery90At=batteryPlan.reaches_90_at?this.friendlyTime(batteryPlan.reaches_90_at):'Not expected';
     const trustValue=q.measured_forward_trust_percent==null?'Collecting':pct(q.measured_forward_trust_percent);
@@ -10090,7 +10344,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       ? `${bestFlexible.name}: ${bestFlexible.window||'window collecting'} · ${bestFlexible.fit_percent??0}% fit`
       : bestSurplus.label
         ? `Best surplus window: ${bestSurplus.label}`
-        : 'Zeus is still collecting enough evidence for a strong load recommendation.';
+        : 'No suitable solar-surplus action window identified.';
 
     return `<section class="page forecast-page zf-page zi-clean"><style>
       .zi-clean .zi-summary{display:grid;grid-template-columns:1.35fr .65fr;gap:14px;margin-bottom:14px}
@@ -10114,9 +10368,14 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     </style>
     <div class="page-head zf-head"><div><span>ZEUS INTELLIGENCE</span><h1>Energy Intelligence</h1><p>A cleaner view of what Zeus expects, what it recommends, and how much evidence supports it.</p></div><div class="badge">Recommendation only</div></div>
 
+    ${this.productionSolarForecast(official,new Date(),{curve:`    <article class="panel spaced zf-curve-panel"><div class="section-title"><div><span>NEXT 24 HOURS</span><h2>Solar versus home demand</h2></div><div class="zf-legend"><span><i class="solar"></i>Solar</span><span><i class="home"></i>Home</span></div></div>${curveHtml}<p class="data-note">Two-hour compact view. Zeus still plans internally with hourly evidence.</p></article>`,flexible:`      <article class="panel spaced"><div class="section-title"><div><span>LOAD PLANNING</span><h2>Best predicted times to run flexible loads</h2></div><ha-icon icon="mdi:calendar-clock"></ha-icon></div><div class="zf-windows">${flexibleHtml}</div><p class="data-note">${this.esc(energyPlan.method||'Recommendation only. No automatic scheduling or control.')}</p></article>`,explorer:this.forecastExplorerPanel(f,accuracy)})}
+
+    <details class="zi-advanced" ${this._forecastAdvancedOpen?'open':''}>
+      <summary>Advanced forecast evidence and learning</summary>
+      <div class="zi-advanced-body">
     <div class="zi-summary">
       <section class="panel zi-primary"><div><span>NEXT 24 HOURS · CORRECTED SOLAR</span><h2>${this.kwh(f.expected_solar_next_24h_kwh)}</h2><p>${this.esc(rangeText(range))} planning range · ${this.kwh(f.expected_consumption_next_24h_kwh)} expected home demand</p></div><div class="zi-confidence"><b>${quality.toFixed(0)}%</b><small>${this.esc(qLabel)} forecast quality</small></div></section>
-      <section class="zi-action"><span>BEST ACTION WINDOW</span><h3>${this.esc(bestFlexible.window||bestSurplus.label||'Collecting')}</h3><p>${this.esc(recommendation)}</p></section>
+      <section class="zi-action"><span>BEST ACTION WINDOW</span><h3>${this.esc(bestFlexible.window||bestSurplus.label||'No suitable window')}</h3><p>${this.esc(recommendation)}</p></section>
     </div>
 
     <div class="zi-kpis">
@@ -10126,10 +10385,10 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       <article class="panel zi-card"><span>LEARNING CORRECTION</span><b>${correctionValue}</b><small>${this.esc(contextual.status||adaptive.status||'Collecting')}</small></article>
     </div>
 
-    <article class="panel spaced zf-curve-panel"><div class="section-title"><div><span>NEXT 24 HOURS</span><h2>Solar versus home demand</h2></div><div class="zf-legend"><span><i class="solar"></i>Solar</span><span><i class="home"></i>Home</span></div></div>${curveHtml}<p class="data-note">Two-hour compact view. Zeus still plans internally with hourly evidence.</p></article>
 
-    <div class="zi-two">
-      <article class="panel spaced"><div class="section-title"><div><span>LOAD PLANNING</span><h2>Best predicted times to run flexible loads</h2></div><ha-icon icon="mdi:calendar-clock"></ha-icon></div><div class="zf-windows">${flexibleHtml}</div><p class="data-note">${this.esc(energyPlan.method||'Recommendation only. No automatic scheduling or control.')}</p></article>
+
+    <div class="zi-two" style="grid-template-columns:minmax(0,1fr)">
+
       <article class="panel spaced"><div class="section-title"><div><span>FORECAST STATUS</span><h2>What changed and why</h2></div><ha-icon icon="mdi:brain"></ha-icon></div>
         <div class="zi-correction"><div><span>RAW</span><b>${this.kwh(f.raw_expected_solar_next_24h_kwh)}</b></div><ha-icon icon="mdi:arrow-right"></ha-icon><div><span>CORRECTED</span><b>${this.kwh(f.expected_solar_next_24h_kwh)}</b></div></div>
         <div class="zi-mini-grid">
@@ -10142,16 +10401,19 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       </article>
     </div>
 
-    <article class="panel spaced zf-week"><div class="section-title"><div><span>7-DAY OUTLOOK</span><h2>Production, demand and grid direction</h2></div><small>Calendar-aligned local days</small></div><div class="zf-days">${dayHtml}</div></article>
 
 
-    <details class="zi-advanced" ${this._forecastAdvancedOpen?'open':''}>
-      <summary>Advanced forecast evidence and learning</summary>
-      <div class="zi-advanced-body">
+
+        <details class="zp-advanced-group"><summary>Weather and irradiance evidence</summary>
         ${localWeatherPanel}
+        </details><details class="zp-advanced-group"><summary>Forecast engine and shadow diagnostics</summary>
         ${correctionCandidateHtml}
+        ${this.shadowCollectionDetails(f.shadow_collection)}
+        </details><details class="zp-advanced-group"><summary>Historical irradiance investigation</summary>
+        <button type="button" data-load-irradiance-evidence>${this.esc(this._zeusLanguage==='de'?'Historische Einstrahlung laden':'Load historical irradiance evidence')}</button>
         ${this.solarIrradianceLearningPanel()}
-        ${this.forecastExplorerPanel(f,accuracy)}
+        </details>
+
         <div class="zf-two">
           <article class="panel spaced"><div class="section-title"><div><span>SURPLUS WINDOWS</span><h2>Forecast energy windows</h2></div><ha-icon icon="mdi:solar-power-variant-outline"></ha-icon></div><div class="zf-windows">${windowHtml}</div></article>
           <article class="panel spaced"><div class="section-title"><div><span>EVIDENCE QUALITY</span><h2>Why Zeus believes this</h2></div><ha-icon icon="mdi:shield-search"></ha-icon></div><div class="zf-evidence"><div><span>Model confidence</span><b>${pct(q.model_confidence_percent??f.confidence)}</b></div><div><span>Measured trust</span><b>${trustValue}</b></div><div><span>Weather 48h</span><b>${pct(q.weather_coverage_next_48h_percent)}</b></div><div><span>Planning band</span><b>±${n(q.uncertainty_band_percent,0).toFixed(0)}%</b></div><div><span>Completed comparisons</span><b>${this.esc(learning.comparison_count??adaptive.completed_comparisons??0)}</b></div><div><span>History coverage</span><b>${pct(q.history_coverage_next_24h_percent)}</b></div></div><p class="data-note">${this.esc(q.range_contract||'Forecast ranges express planning uncertainty, not a guarantee.')}</p></article>
@@ -10183,10 +10445,10 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     // Visual charts use measured completed days; today's total is explicitly partial.
     const solarChartRows=completed.slice(-30);
     const solarChartMax=Math.max(1,...solarChartRows.map(d=>Number(d.solar_energy_kwh)||0),todayK);
-    const solarChartBars=(rows,includeToday=false)=>rows.map(d=>{const v=Number(d.solar_energy_kwh)||0;return `<div class="zeus-solar-chart-col" title="${this.esc(String(d.date))}: ${v.toFixed(2)} kWh"><div class="zeus-solar-chart-track"><i style="height:${Math.max(2,100*v/solarChartMax)}%"></i></div><small>${this.esc(String(d.date).slice(5))}</small></div>`;}).join('')+(includeToday?`<div class="zeus-solar-chart-col" title="Today collecting: ${todayK.toFixed(2)} kWh"><div class="zeus-solar-chart-track"><i class="partial" style="height:${Math.max(2,100*todayK/solarChartMax)}%"></i></div><small>Today*</small></div>`:'');
+    const solarChartBars=(rows,includeToday=false,sparse=false)=>rows.map((d,index)=>{const v=Number(d.solar_energy_kwh)||0;return `<div class="zeus-solar-chart-col" title="${this.esc(String(d.date))}: ${v.toFixed(2)} kWh"><div class="zeus-solar-chart-track"><i style="height:${Math.max(2,100*v/solarChartMax)}%"></i></div><small>${!sparse||index%Math.max(1,Math.ceil(rows.length/6))===0?this.esc(String(d.date).slice(5)):"&nbsp;"}</small></div>`;}).join('')+(includeToday?`<div class="zeus-solar-chart-col" title="Today collecting: ${todayK.toFixed(2)} kWh"><div class="zeus-solar-chart-track"><i class="partial" style="height:${Math.max(2,100*todayK/solarChartMax)}%"></i></div><small>Today*</small></div>`:'');
     const solarPanel=(title,inner,footer='')=>`<article class="panel zeus-solar-chart-panel"><h3>${title}</h3>${inner}${footer?`<small class="zeus-solar-chart-note">${footer}</small>`:''}</article>`;
     const sevenChart=solarPanel('Daily production · 7 days',`<div class="zeus-solar-chart-columns">${solarChartBars(completed.slice(-6),true)}</div>`,'* Today is collecting');
-    const thirtyChart=solarPanel('Production trend · 30 days',solarChartRows.length?`<div class="zeus-solar-chart-columns">${solarChartBars(solarChartRows)}</div>`:'<p>Waiting for completed days</p>','Completed measured days');
+    const thirtyChart=solarPanel('Production trend · 30 days',solarChartRows.length?`<div class="zeus-solar-chart-columns sparse-dates">${solarChartBars(solarChartRows,false,true)}</div>`:'<p>Waiting for completed days</p>','Completed measured days');
     const comparePairs=completed.slice(-14).map(d=>{const actual=Number(d.solar_energy_kwh),raw=d.forecast_solar_kwh??d.solar_forecast_kwh??d.forecast_kwh,forecast=raw==null?NaN:Number(raw);return Number.isFinite(forecast)&&forecast>=0&&Number.isFinite(actual)?{date:String(d.date),actual,forecast}:null;}).filter(Boolean).slice(-7);
     const pairMax=Math.max(1,...comparePairs.flatMap(d=>[d.actual,d.forecast]));
     const forecastChart=solarPanel('Solar vs forecast',comparePairs.length?`<div class="zeus-solar-chart-columns">${comparePairs.map(d=>`<div class="zeus-solar-chart-col" title="${this.esc(d.date)} · Actual ${d.actual.toFixed(2)} kWh · Forecast ${d.forecast.toFixed(2)} kWh"><div class="zeus-solar-chart-track paired"><i style="height:${100*d.actual/pairMax}%"></i><i class="forecast" style="height:${100*d.forecast/pairMax}%"></i></div><small>${this.esc(d.date.slice(5))}</small></div>`).join('')}</div>`:'<p>Waiting for matched measured and forecast days</p>','Yellow: actual · Blue: forecast');
@@ -10214,7 +10476,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       })():`<div class="statistics-trend-interpretation solar-opportunity-interpretation"><span>SOLAR OPPORTUNITY INTERPRETATION</span><h3>Collecting opportunity evidence</h3><p>Zeus needs at least 7 completed measured solar days with export evidence before assessing recurring surplus patterns for recommendation planning.</p><small>Missing evidence is not treated as zero. Zeus remains recommendation-only.</small></div>`;
       return `<details class="ux-advanced-page"><summary><span>Advanced solar details<small>Performance, production patterns, utilization and opportunity evidence</small></span></summary><div class="ux-advanced-page-body"><article class="panel solar-performance-intelligence-panel"><div class="section-title"><div><span>SOLAR PERFORMANCE INTELLIGENCE</span><h2>What the solar system has been producing</h2><small>Completed measured days only. Production patterns are not equipment-health evidence.</small></div><ha-icon icon="mdi:solar-power-variant-outline"></ha-icon></div><div class="solar-performance-grid">${solarMetric('Average daily production',this.kwh(dailyAvg),`${solarCount} completed measured day${solarCount===1?'':'s'} · ${solarPeriod.label||'Measured history'}`,'mdi:white-balance-sunny')}${solarMetric('Measured production',this.kwh(solarTotal),'Total in selected evidence window','mdi:solar-power')}${solarMetric('Local solar use',localUse==null?'Unavailable':this.kwh(localUse),localShare==null?'Requires measured export evidence':`${localShare.toFixed(1)}% of measured solar retained on site`,'mdi:home-lightning-bolt-outline')}${solarMetric('Energy routing',routing,exported==null?'Export evidence unavailable':`${this.kwh(exported)} exported in evidence window`,'mdi:transmission-tower-export')}${solarMetric('Strongest solar day',strongest?`${solarDateLabel(strongest)} · ${this.kwh(Number(strongest.kwh)||0)}`:'Unavailable','Highest measured daily solar production','mdi:weather-sunny-alert')}${solarMetric('Grid context',grid==null?'Unavailable':this.kwh(grid),house==null?'Measured grid import':`${this.kwh(house)} household consumption`,'mdi:transmission-tower-import')}</div><div class="statistics-trend-interpretation"><span>MEASURED CONTEXT</span><h3>${this.esc(routing)}</h3><p>${this.esc(context)}</p></div>${trendPanel}${patternPanel}${utilizationPanel}${opportunityPanel}</article>`;
     })():`<article class="panel solar-performance-intelligence-panel"><div class="section-title"><div><span>SOLAR PERFORMANCE INTELLIGENCE</span><h2>What the solar system has been producing</h2><small>Completed measured days only. Production patterns are not equipment-health evidence.</small></div><ha-icon icon="mdi:solar-power-variant-outline"></ha-icon></div><div class="empty"><b>Collecting completed solar evidence</b><span>Zeus will build Solar Performance Intelligence when canonical completed measured solar history is available. Missing evidence is not treated as zero.</span></div></article>`;
-    return `<section class="page energy-domain-page solar-page"><div class="page-head"><div><span>ENERGY · SOLAR</span><h1>Solar</h1><p>Live production, measured energy totals and historical solar performance.</p></div></div><div class="kpi-grid energy-stat-grid solar-kpi-grid"><article class="panel energy-kpi-card"><span>LIVE PRODUCTION</span><strong>${this.watts(live)}</strong><small>Current inverter output</small></article><article class="panel energy-kpi-card"><span>TODAY</span><strong>${this.kwh(todayK)}</strong><small>${this.deviceData().some(d=>String(d.solar_power_entity||'').trim())?'True PV integrated energy':'Mapped daily solar sensor'}</small></article><article class="panel energy-kpi-card"><span>THIS MONTH</span><strong>${this.kwh(monthK)}</strong><small>Historical Analytics</small></article><article class="panel energy-kpi-card"><span>THIS YEAR</span><strong>${this.kwh(yearK)}</strong><small>Historical Analytics</small></article></div><article class="panel spaced solar-statistics-panel"><div class="section-title"><div><span>SOLAR STATISTICS</span><h2>Production comparison</h2></div><small>Measured history</small></div><div class="solar-stat-list">${bars}</div></article>${solarCharts}${solarPerformancePanel}${this.planningOutlookCards('solar')}<div class="solar-page-extras">${this.optimizerFocusPanel('solar')}${this.domainFinancePanel('solar')}</div></div></details></section>`;
+    return `<section class="page energy-domain-page solar-page"><div class="page-head"><div><span>ENERGY · SOLAR</span><h1>Solar</h1><p>Live production, measured energy totals and historical solar performance.</p></div></div><div class="kpi-grid energy-stat-grid solar-kpi-grid"><article class="panel energy-kpi-card"><span>LIVE PRODUCTION</span><strong>${this.watts(live)}</strong><small>Current inverter output</small></article><article class="panel energy-kpi-card"><span>TODAY</span><strong>${this.kwh(todayK)}</strong><small>${this.deviceData().some(d=>String(d.solar_power_entity||'').trim())?'True PV integrated energy':'Mapped daily solar sensor'}</small></article><article class="panel energy-kpi-card"><span>THIS MONTH</span><strong>${this.kwh(monthK)}</strong><small>Historical Analytics</small></article><article class="panel energy-kpi-card"><span>THIS YEAR</span><strong>${this.kwh(yearK)}</strong><small>Historical Analytics</small></article></div><article class="panel spaced solar-statistics-panel"><div class="section-title"><div><span>SOLAR STATISTICS</span><h2>Production comparison</h2></div><small>Measured history</small></div><div class="solar-stat-list">${bars}</div></article>${solarCharts}${solarPerformancePanel}${this.planningOutlookCards('solar')}<div class="solar-page-extras">${this.optimizerFocusPanel('solar')}${this.domainFinancePanel('solar')}</div></section>`;
   }
 
   async ensureSourcesHAEnergyAuthority(){
@@ -12280,6 +12542,7 @@ th,td{padding:11px 12px;vertical-align:top;overflow-wrap:anywhere}
 .zeus-solar-chart-track i{display:block;width:80%;background:#ffc34c;border-radius:5px 5px 0 0}.zeus-solar-chart-track i.partial{opacity:.55}
 .zeus-solar-chart-track.paired i{width:45%}.zeus-solar-chart-track i.forecast{background:#5199db}
 .zeus-solar-chart-col small{font-size:10px;color:#aebdc9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.zeus-solar-chart-columns.sparse-dates .zeus-solar-chart-col small{max-width:none;overflow:visible;text-overflow:clip;flex-shrink:0}
 .zeus-solar-chart-note{display:block;color:#94a7b8;font-size:11px;margin-top:10px}
 .zeus-solar-averages{display:flex;flex-direction:column;gap:24px;padding:22px 0}
 .zeus-solar-averages>div{display:grid;grid-template-columns:65px 1fr 95px;align-items:center;gap:12px;font-size:13px}.zeus-solar-averages b{text-align:right}
@@ -15865,7 +16128,62 @@ pre,code,.entity-id,.mono{overflow-wrap:anywhere;word-break:break-word}
 @media(max-width:1500px){.zk42-main{grid-template-columns:270px minmax(650px,1fr) 280px}.zk42-day{height:70px}.zk42-house{width:202px;height:202px}}
 @media(max-height:850px){.zk42-top{height:66px}.zk42-main{height:calc(100vh - 76px)}.zk42-day{height:64px;margin:3px 0}.zk42-day>ha-icon{--mdc-icon-size:27px}.zk42-day b{font-size:18px}.zk42-brain{width:82px;height:82px}.zk42-core:before{top:70px;width:130px;height:130px}.zk42-house{width:190px;height:190px}.zk42-node{height:130px}}
 
+
+/* RC4.2: compact only the left column at short viewport heights. */
+.zk42-dc-rows{max-height:clamp(34px,calc(100vh - 880px),180px);overflow-y:auto;overscroll-behavior:contain}
+@media(max-height:850px){
+.zk42-left{display:flex;flex-direction:column}
+.zk42-left>h3,.zk42-left>.zk42-day{flex-shrink:0}
+.zk42-sources{display:flex;flex-direction:column;min-height:0;flex:1}
+.zk42-source-head,.zk42-source-body{flex-shrink:0}
+.zk42-dc{display:flex;flex-direction:column;min-height:0}
+.zk42-dc-rows{min-height:0;max-height:none;overflow-y:auto}
+.zk42-dc-total{flex-shrink:0}
+.zk42-left{padding:9px}
+.zk42-left h3{margin-bottom:4px}
+.zk42-left .zk42-day{height:43px;margin:2px 0;padding:2px 6px;gap:7px}
+.zk42-left .zk42-day>ha-icon{--mdc-icon-size:23px}
+.zk42-left .zk42-day>div{display:grid;grid-template-columns:1fr auto;column-gap:6px;align-items:center;flex:1;min-width:0}
+.zk42-left .zk42-day span{font-size:10px;letter-spacing:0}
+.zk42-left .zk42-day b{font-size:15px;margin:0;white-space:nowrap}
+.zk42-left .zk42-day small{grid-column:1/-1;font-size:9px}
+.zk42-sources{padding-top:5px;margin-top:3px}
+.zk42-source-body{flex-direction:row;gap:8px;margin-top:4px}
+.zk42-source-donut{flex:0 0 76px;width:76px;height:76px}
+.zk42-source-donut>div{width:48px;height:48px}
+.zk42-source-list{gap:3px;min-width:0}
+.zk42-dc{margin-top:5px!important;padding-top:4px!important}
+.zk42-dc-row{line-height:17px!important}
+.zk42-dc-total{margin-top:2px!important;padding-top:3px!important}
+}
+
 .authority-domain-devices{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);display:grid;gap:8px}.authority-domain-note{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 2px 6px}.authority-domain-note small{color:var(--muted)}.authority-domain-device{display:grid;grid-template-columns:minmax(220px,1fr) auto auto;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.018)}.authority-domain-device b,.authority-domain-device small{display:block}.authority-domain-device small{color:var(--muted);font-size:11px;margin-top:3px}@media(max-width:800px){.authority-domain-note{align-items:flex-start;flex-direction:column}.authority-domain-device{grid-template-columns:1fr}.authority-domain-device .authority-chip{justify-self:start}}.entity-authorities-page{width:100%;max-width:1500px;margin:0 auto}.authority-policy{display:flex;align-items:center;gap:14px;margin-bottom:18px;padding:16px 18px}.authority-policy>ha-icon{font-size:30px;color:var(--green)}.authority-policy b,.authority-policy small{display:block}.authority-policy small{margin-top:4px;color:var(--muted)}.authority-stack{display:grid;gap:16px}.authority-domain{padding:18px}.authority-list{display:grid;gap:8px;margin-top:12px}.authority-row{display:grid;grid-template-columns:minmax(150px,.8fr) minmax(260px,1.7fr) auto auto auto;gap:10px;align-items:center;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface2)}.authority-row b,.authority-row small{display:block}.authority-row small{color:var(--muted);font-size:11px;margin-top:3px}.authority-entity{min-width:0}.authority-entity code{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-size:12px}.authority-chip{white-space:nowrap;padding:5px 8px;border-radius:999px;font-size:10px;font-weight:700;border:1px solid var(--line)}.authority-chip.ok{color:var(--green);background:rgba(78,211,138,.08)}.authority-chip.warn{color:var(--orange);background:rgba(255,174,66,.08)}.authority-chip.off,.authority-chip.neutral{color:var(--muted);background:rgba(255,255,255,.025)}.authority-chip.control{color:var(--accent2);background:rgba(72,168,255,.08)}.authority-device-title{margin:28px 0 12px}@media(max-width:1050px){.authority-row{grid-template-columns:1fr 1.5fr;align-items:start}.authority-chip{justify-self:start}}@media(max-width:650px){.entity-authorities-page{margin:0}.authority-row{grid-template-columns:1fr}.authority-entity code{white-space:normal;overflow-wrap:anywhere}}
+
+/* Energy Status battery: content-sized chart and always-visible details. */
+.consolidated-energy-page .battery-content-grid{align-items:start!important}
+.consolidated-energy-page .battery-content-grid>.panel{height:auto!important;min-height:0!important;align-self:start!important;box-sizing:border-box!important}
+.consolidated-energy-page .battery-chart-panel{display:block!important;max-height:none!important}
+.consolidated-energy-page .battery-history-chart{height:auto!important;min-height:0!important;max-height:none!important}
+.consolidated-energy-page .battery-history-chart svg{height:auto!important;flex:none!important}
+.battery-history-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0;align-content:start;align-self:start}
+.battery-history-stack>.panel{box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:auto!important;min-height:0!important;margin:0!important}
+.battery-history-stack .battery-target-row{min-width:0;overflow-wrap:anywhere}
+.battery-advanced-visible{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0;box-sizing:border-box}
+.battery-advanced-visible>.panel{min-width:0;max-width:100%;box-sizing:border-box;margin:0!important}
+/* Energy Status only: aligned embedded sections and solar chart cards. */
+.consolidated-energy-page .consolidated-page-stack{box-sizing:border-box!important;min-width:0!important;max-width:100%!important;justify-items:stretch!important}
+.consolidated-energy-page .consolidated-page-stack>.embedded-page{box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;align-self:stretch!important;overflow-wrap:anywhere}
+.consolidated-energy-page .consolidated-page-stack>.embedded-page>*{box-sizing:border-box!important;min-width:0!important;max-width:100%!important}
+.consolidated-energy-page .zeus-solar-chart-grid{align-items:stretch!important;min-width:0!important;width:100%!important}
+.consolidated-energy-page .zeus-solar-chart-grid>.zeus-solar-chart-panel{box-sizing:border-box!important;display:flex!important;flex-direction:column!important;align-self:stretch!important;width:100%!important;height:auto!important;margin:0!important;min-width:0!important}
+.consolidated-energy-page .zeus-solar-chart-panel>p{height:165px;min-height:165px;margin:0;text-align:center}
+.consolidated-energy-page .zeus-solar-chart-panel>.zeus-solar-chart-note{margin-top:auto;padding-top:10px}
+.consolidated-energy-page .zeus-solar-chart-track:not(.paired) i{background:linear-gradient(0deg,#e68a35,#ffd36a)}
+.consolidated-energy-page .zeus-solar-chart-track:not(.paired) i.partial{background:#65b9e9;opacity:.65}
+.consolidated-energy-page .zeus-solar-chart-track.paired i:not(.forecast){background:#58cba7}
+.consolidated-energy-page .zeus-solar-chart-track.paired i.forecast{background:#5199db}
+.consolidated-energy-page .zeus-solar-averages>div:first-child i{background:#58cba7}
+.consolidated-energy-page .zeus-solar-averages>div:nth-child(2) i{background:#5199db}
 </style><div class="app ${(this._page==='kiosk'||this._dedicatedKiosk)?'kiosk-active':''}" data-theme="${effectiveTheme}" data-motion="${effectiveMotion}"><a class="skip-link" href="#zeus-main">Skip to main content</a><div class="sr-only" aria-live="polite" aria-atomic="true">Zeus page: ${this.esc(this._page.replaceAll('_',' '))}</div><aside class="sidebar ${this._mobileNavOpen?'mobile-nav-open':''}"><div class="brand"><b>AION EMS Zeus</b><span>By V.T. Switzerland${sidebarVersionText}</span><button type="button" class="mobile-back-button" data-mobile-back aria-label="Back to previous Zeus page" ${this._mobilePageHistory?.length?'':'disabled'}><ha-icon icon="mdi:arrow-left"></ha-icon><span>Back</span></button><button type="button" class="mobile-nav-toggle" data-mobile-nav-toggle aria-label="Open Zeus menu" aria-expanded="false"><ha-icon icon="mdi:menu"></ha-icon><span>Menu</span></button></div>${this.nav()}</aside><main class="content" id="zeus-main" tabindex="-1">${this.content()}</main></div>${this._dedicatedKiosk?'':this.wizard()}`;
     if(retainedLandingClock){const placeholder=this.querySelector('.zfc-clock');if(placeholder)placeholder.replaceWith(retainedLandingClock);}
     this._updateLandingClock();
@@ -16247,6 +16565,7 @@ actions:
     this.querySelector('#reset-zeus-data-today')?.addEventListener('click',async()=>{if(!confirm((this._zeusLanguage==='de'?'Zeus-Datenerfassung ab heute beginnen? Ältere Daten werden ignoriert, der Home-Assistant-Recorder-Verlauf wird NICHT gelöscht.':'Start Zeus accounting from today? Zeus will ignore older data, but Home Assistant Recorder history will NOT be deleted.')))return;try{await this._hass.callService('aion_ems_zeus','set_data_epoch',{mode:'today'});await this._hass.callService('homeassistant','update_entity',{entity_id:['sensor.aion_ems_zeus_settings_api','sensor.aion_ems_zeus_historical_analytics']});alert(this._zeusLanguage==='de'?'Beginn der vertrauenswürdigen Zeus-Daten auf heute gesetzt.':'Zeus trusted data start set to today.');this.render();}catch(e){alert(e.message||String(e));}});
     this.querySelector('#set-zeus-data-date')?.addEventListener('click',async()=>{const date=this.querySelector('#zeus-data-start-date')?.value||'';if(!date){alert(this._zeusLanguage==='de'?'Bitte zuerst ein Startdatum wählen.':'Choose a start date first.');return;}if(!confirm(this._zeusLanguage==='de'?`Zeus-Datenerfassung ab ${date} beginnen? Der Home-Assistant-Recorder-Verlauf wird NICHT gelöscht.`:`Start Zeus accounting from ${date}? Home Assistant Recorder history will NOT be deleted.`))return;try{await this._hass.callService('aion_ems_zeus','set_data_epoch',{mode:'date',date});await this._hass.callService('homeassistant','update_entity',{entity_id:['sensor.aion_ems_zeus_settings_api','sensor.aion_ems_zeus_historical_analytics']});alert(this._zeusLanguage==='de'?'Beginn der vertrauenswürdigen Zeus-Daten aktualisiert.':'Zeus trusted data start updated.');this.render();}catch(e){alert(e.message||String(e));}});
     this.querySelector('#clear-zeus-data-epoch')?.addEventListener('click',async()=>{if(!confirm((this._zeusLanguage==='de'?'Den gesamten verfügbaren Home-Assistant-Verlauf wieder für die Zeus-Datenerfassung verwenden?':'Restore all available Home Assistant history to Zeus accounting?')))return;try{await this._hass.callService('aion_ems_zeus','clear_data_epoch',{});await this._hass.callService('homeassistant','update_entity',{entity_id:['sensor.aion_ems_zeus_settings_api','sensor.aion_ems_zeus_historical_analytics']});alert(this._zeusLanguage==='de'?'Zeus verwendet jetzt den gesamten verfügbaren Verlauf.':'Zeus now uses all available history.');this.render();}catch(e){alert(e.message||String(e));}});
+    this.querySelector('[data-load-irradiance-evidence]')?.addEventListener('click',()=>this.ensureSolarIrradianceLearning());
     this.querySelector('#export-zeus-configuration')?.addEventListener('click',async()=>{try{const backup=await this._hass.callWS({type:'aion_ems_zeus/export_configuration'});const text=JSON.stringify(backup,null,2),blob=new Blob([text],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`AION_EMS_Zeus_Configuration_${this.localDateKey()}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(e){alert(`Could not export Zeus configuration: ${e.message||String(e)}`);}});
     this.querySelector('#choose-zeus-configuration')?.addEventListener('click',()=>this.querySelector('#zeus-configuration-file')?.click());
     this.querySelector('#zeus-configuration-file')?.addEventListener('change',async(e)=>{
