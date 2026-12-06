@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..flow_access import flow_w
+from ..finance_evidence import fixed_projection_rates, projected_value
 
 
 class ScenarioSimulator:
@@ -42,21 +43,20 @@ class ScenarioSimulator:
         load_kwh = max(rated_w, covered_w) * duration_h / 1000
         import_kwh = max(0.0, load_kwh - solar_kwh)
         finance = self.core.finance.summary() or {}
-        import_rate = self._number(finance.get("import_price_per_kwh") or finance.get("grid_import_rate"), 0.30)
-        export_rate = self._number(finance.get("export_price_per_kwh") or finance.get("grid_export_rate"), 0.08)
-        offpeak_rate = self._number(finance.get("offpeak_price_per_kwh"), import_rate * 0.65)
-        now_value = solar_kwh * import_rate + solar_kwh * export_rate
+        import_rate, export_rate = fixed_projection_rates(finance)
+        spread = import_rate - export_rate if None not in (import_rate, export_rate) else None
         later_solar = solar_kwh * 0.55
         later_import = max(0.0, load_kwh - later_solar)
         night_import = load_kwh
 
         def scenario(identifier: str, label: str, window: str, solar: float, grid_import: float,
-                     export_reduction: float, cost: float, saving: float, score: int, risk: str, note: str) -> dict[str, Any]:
+                     export_reduction: float, cost: float | None, saving: float | None, score: int, risk: str, note: str) -> dict[str, Any]:
             return {
                 "id": identifier, "label": label, "window": window,
                 "solar_used_kwh": round(solar, 2), "grid_import_kwh": round(grid_import, 2),
                 "export_reduction_kwh": round(export_reduction, 2), "battery_impact_kwh": 0.0,
-                "estimated_cost": round(max(0.0, cost), 2), "estimated_saving": round(max(0.0, saving), 2),
+                "estimated_cost": round(cost, 2) if cost is not None else None,
+                "estimated_saving": round(saving, 2) if saving is not None else None,
                 "confidence_percent": max(0, min(99, confidence - (0 if identifier == "now" else 4))),
                 "scenario_score": max(0, min(100, score)), "risk": risk, "note": note,
             }
@@ -64,11 +64,11 @@ class ScenarioSimulator:
         if opportunity:
             scenarios = [
                 scenario("now", "Run now", str(opportunity.get("best_window") or "Now"), solar_kwh, import_kwh,
-                         solar_kwh, import_kwh * import_rate, now_value, 96, "Low", "Uses the currently measured solar surplus."),
+                         solar_kwh, projected_value(import_kwh, import_rate), projected_value(solar_kwh, spread), 96, "Low", "Uses the currently measured solar surplus."),
                 scenario("later", "Run later", "Next forecast window", later_solar, later_import,
-                         later_solar, later_import * import_rate, later_solar * (import_rate + export_rate), 78, "Medium", "Solar coverage may fall before execution."),
+                         later_solar, projected_value(later_import, import_rate), projected_value(later_solar, spread), 78, "Medium", "Solar coverage may fall before execution."),
                 scenario("offpeak", "Run off-peak", "Cheapest tariff window", 0.0, night_import,
-                         0.0, night_import * offpeak_rate, max(0.0, night_import * (import_rate - offpeak_rate)), 70, "Low", "Uses lower grid price but no expected solar coverage."),
+                         0.0, None, None, 70, "Low", "Pricing requires a verified off-peak interval."),
                 scenario("none", "Do nothing", "No execution", 0.0, 0.0,
                          0.0, 0.0, 0.0, 35, "None", "Keeps current operation and exports any available surplus."),
             ]
@@ -92,9 +92,9 @@ class ScenarioSimulator:
             "assumptions": {
                 "duration_hours": round(duration_h, 2),
                 "estimated_load_kwh": round(load_kwh, 2),
-                "import_price_per_kwh": round(import_rate, 4),
-                "export_price_per_kwh": round(export_rate, 4),
-                "offpeak_price_per_kwh": round(offpeak_rate, 4),
+                "import_price_per_kwh": import_rate,
+                "export_price_per_kwh": export_rate,
+                "offpeak_price_per_kwh": None,
             },
             "measurement_note": "Scenario values are estimates for decision support. Zeus does not execute devices or call control services.",
             "updated_at": datetime.now(timezone.utc).isoformat(),

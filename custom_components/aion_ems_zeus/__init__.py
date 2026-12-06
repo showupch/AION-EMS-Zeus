@@ -125,7 +125,7 @@ async def _websocket_export_configuration(hass, connection, msg) -> None:
 @websocket_api.async_response
 async def _websocket_restore_configuration(hass, connection, msg) -> None:
     import copy
-    from .period_authority import configure_data_epoch
+    from .period_authority import configure_accounting_periods
     core = hass.data.get(DOMAIN, {}).get("core")
     if core is None:
         connection.send_error(msg["id"], "not_ready", "AION EMS is not ready")
@@ -169,8 +169,7 @@ async def _websocket_restore_configuration(hass, connection, msg) -> None:
     core.registry.data.clear()
     core.registry.data.update(restored)
     await core.registry.async_save()
-    epoch = core.registry.data.get("home_settings", {}).get("data_epoch")
-    configure_data_epoch(epoch)
+    configure_accounting_periods(core.registry.data.get("home_settings") or {})
     core.settings_api.refresh()
     core.energy_mapping.refresh()
     core.refresh_pipeline()
@@ -573,35 +572,16 @@ async def _websocket_heat_pump_monthly_energy(hass, connection, msg) -> None:
     from datetime import datetime, timedelta
     from calendar import monthrange
     from homeassistant.util import dt as dt_util
-    from .period_authority import trusted_data_epoch
+    from .period_authority import accounting_year_start, trusted_data_epoch
 
     core = hass.data.get(DOMAIN, {}).get("core")
     if core is None:
         connection.send_error(msg["id"], "not_ready", "AION EMS is not ready")
         return
     now = dt_util.now()
-    # Only a configured accounting boundary may override the calendar year.
-    settings = core.registry.data.get("home_settings", {}) or {}
-    # Prefer explicit accounting-year configuration. Older Zeus installations
-    # store the accounting start as the trusted data epoch (e.g. 01 September)
-    # without separate accounting_year_start_* fields. Use that existing
-    # boundary rather than silently reverting the monthly table to January.
-    epoch = trusted_data_epoch()
-    start_month = settings.get("accounting_year_start_month")
-    start_day = settings.get("accounting_year_start_day")
-    if start_month in (None, ""):
-        start_month = epoch.month if epoch is not None else 1
-    if start_day in (None, ""):
-        start_day = epoch.day if epoch is not None else 1
-    try:
-        start_month, start_day = int(start_month), int(start_day)
-        if not 1 <= start_month <= 12 or not 1 <= start_day <= 28:
-            raise ValueError("Invalid accounting boundary")
-    except (TypeError, ValueError):
-        connection.send_error(msg["id"], "invalid_accounting_year", "Configured accounting year boundary is invalid")
-        return
-    start_year = now.year if (now.month, now.day) >= (start_month, start_day) else now.year - 1
-    start_local = datetime(start_year, start_month, start_day, tzinfo=dt_util.get_default_time_zone())
+    start_date = accounting_year_start(now.date())
+    start_day = start_date.day
+    start_local = dt_util.start_of_local_day(start_date)
     boundaries = [start_local]
     for _ in range(12):
         prev = boundaries[-1]
@@ -638,16 +618,19 @@ async def _websocket_heat_pump_monthly_energy(hass, connection, msg) -> None:
         if unit not in ("kWh", "Wh", "MWh"):
             connection.send_result(msg["id"], {"rows": rows, "status": f"Invalid energy unit for {eid}", "year_start": start_local.date().isoformat()})
             return
-    try:
-        response = await hass.services.async_call("recorder", "get_statistics", {
-            "statistic_ids": ids, "start_time": dt_util.as_utc(boundaries[0]),
-            "end_time": dt_util.as_utc(min(now, boundaries[-1])), "period": "day", "types": ["change"],
-            "units": {"energy": "kWh"}}, blocking=True, return_response=True)
-    except Exception as err:
-        connection.send_error(msg["id"], "recorder_query_failed", str(err))
-        return
-    raw = (response or {}).get("statistics", response or {})
-    for i in range(12):
+    equivalent = all(status == "whole_unit" for status in source_status)
+    raw = {}
+    if not equivalent:
+        try:
+            response = await hass.services.async_call("recorder", "get_statistics", {
+                "statistic_ids": ids, "start_time": dt_util.as_utc(max(boundaries[0], epoch) if epoch else boundaries[0]),
+                "end_time": dt_util.as_utc(min(now, boundaries[-1])), "period": "day", "types": ["change"],
+                "units": {"energy": "kWh"}}, blocking=True, return_response=True)
+        except Exception as err:
+            connection.send_error(msg["id"], "recorder_query_failed", str(err))
+            return
+        raw = (response or {}).get("statistics", response or {})
+    for i in range(12) if raw else ():
         if boundaries[i] > now:
             continue
         start = max(dt_util.as_utc(boundaries[i]), epoch) if epoch else dt_util.as_utc(boundaries[i])
@@ -677,202 +660,40 @@ async def _websocket_heat_pump_monthly_energy(hass, connection, msg) -> None:
                     continue
         if found and len(found_ids) == len(ids):
             rows[i]["consumption_kwh"] = round(total, 3)
-    # Monthly consumption must be returned independently of optional attribution.
-    # This guard protects the working Recorder table from optional mapping errors.
+    from .heat_pump_source_allocation import apply_registered_allocation
+
+    # Only identical whole-unit meter scope may use the shared allocation.
+    # Classified split circuits retain measured consumption and disclose the
+    # absence of equivalent synchronized source evidence.
+    dea = core.device_energy_attribution
+    snapshot = (dea.last if dea.cache_is_fresh() else await dea.async_refresh()) if equivalent else {}
+    whole_ids = {str(d.get("id")): str(d.get("energy_entity") or "") for d in devices}
+    device_rows = {str(d.get("id")): d for d in snapshot.get("devices", [])}
+    allocation_diagnostics = {}
+    for row in rows:
+        bucket = "billing:" + row["month"]
+        matches = [(device_rows.get(key, {}).get("periods") or {}).get(bucket) for key in whole_ids]
+        if not equivalent or any(not item or item.get("energy_entity") != entity
+                                 for item, entity in zip(matches, whole_ids.values())):
+            matches = []
+        if matches and all(item.get("energy_coverage") == "period_total" for item in matches):
+            row["consumption_kwh"] = round(sum(item["energy_kwh"] for item in matches), 3)
+        if row["consumption_kwh"] is None:
+            continue
+        apply_registered_allocation(row, matches)
+        allocation_diagnostics[row["month"]] = {"status": row["allocation_status"]}
     values = [r["consumption_kwh"] for r in rows if r["consumption_kwh"] is not None]
     total_consumption = sum(values)
-    from .heat_pump_source_allocation import allocate_month
-    try:
-        mapping = (core.energy_mapping.summary().get("mappings") or {})
-    except Exception:
-        mapping = {}
-    hp_power = [str(d.get("power_entity") or "").strip() for d in devices]
-    hp_power = [x for x in hp_power if x]
-    source_ids = {
-        "hp": hp_power[0] if len(hp_power) == 1 and len(devices) == 1 else "",
-        "house": str(mapping.get("house_power") or mapping.get("home_power") or "").strip(),
-        "solar": str(mapping.get("solar_power") or "").strip(),
-        "import": str(mapping.get("grid_import_power") or "").strip(),
-        "export": str(mapping.get("grid_export_power") or "").strip(),
-        "charge": str(mapping.get("battery_charge_power") or "").strip(),
-        "discharge": str(mapping.get("battery_discharge_power") or "").strip(),
-    }
-    # A single signed meter is sufficient when separate grid channels are absent.
-    # Explicit import/export mappings take priority. The signed Recorder mean is
-    # split into import=max(mean,0), export=max(-mean,0) (positive = import).
-    signed_grid_id = str(mapping.get("grid_power") or "").strip()
-    derived_grid = {key for key in ("import", "export") if not source_ids[key] and signed_grid_id}
-    for key in derived_grid:
-        source_ids[key] = signed_grid_id
-    required = list(dict.fromkeys(source_ids.values()))
-    # The signed source can legitimately back both derived channels; all other
-    # duplicate mappings are still rejected.
-    allowed_overlap = (len(set(source_ids.values())) == len(source_ids) or
-                       (derived_grid == {"import", "export"} and
-                        len(set(source_ids.values())) == len(source_ids) - 1 and
-                        source_ids["import"] == source_ids["export"] == signed_grid_id))
-    allocation_diagnostics = {r["month"]: {"status": "not_checked"} for r in rows if r["consumption_kwh"] is not None}
-    if not all(required):
-        for detail in allocation_diagnostics.values():
-            detail.update(status="missing_mapping", missing_sources=[k for k, v in source_ids.items() if not v])
-    elif not allowed_overlap:
-        for detail in allocation_diagnostics.values(): detail.update(status="overlapping_source_mappings")
-    if all(source_ids.values()) and allowed_overlap:
-        units = {}
-        for key, entity_id in source_ids.items():
-            state = hass.states.get(entity_id)
-            units[key] = state.attributes.get("unit_of_measurement") if state else None
-        if not all(unit in ("W", "kW") for unit in units.values()):
-            for detail in allocation_diagnostics.values():
-                detail.update(status="invalid_source_unit", invalid_units={k: v for k, v in units.items() if v not in ("W", "kW")})
-        if all(unit in ("W", "kW") for unit in units.values()):
-            try:
-                power_response = await hass.services.async_call("recorder", "get_statistics", {
-                    "statistic_ids": required,
-                    "start_time": dt_util.as_utc(boundaries[0]),
-                    "end_time": dt_util.as_utc(min(now, boundaries[-1])),
-                    "period": "hour", "types": ["mean"],
-                    "units": {"power": "W"},
-                }, blocking=True, return_response=True)
-                power_data = (power_response or {}).get("statistics", power_response or {})
-                if derived_grid:
-                    from math import isfinite
-                    # Derive nonnegative virtual hourly series. Never overwrite
-                    # actual Recorder evidence or invent missing hours.
-                    for key in derived_grid:
-                        virtual_id = f"__derived_signed_grid_{key}__"
-                        points = []
-                        for point in (power_data.get(signed_grid_id) or []):
-                            try:
-                                mean = float(point["mean"])
-                            except (ValueError, TypeError, KeyError):
-                                continue
-                            if not isfinite(mean):
-                                continue
-                            points.append({**point, "mean": max(0.0, mean if key == "import" else -mean)})
-                        power_data[virtual_id] = points
-                        source_ids[key] = virtual_id
-                    for detail in allocation_diagnostics.values():
-                        detail["derived_grid_channels"] = sorted(derived_grid)
-                        detail["grid_derivation"] = "positive import / negative export from signed hourly mean; intra-hour direction changes may cancel"
-                # Fallback for power entities without long-term hourly statistics.
-                # State history is never used to invent earlier measurements: a
-                # complete hour must be evidenced by frequent valid samples.
-                missing_stat_ids = [eid for eid in required if not (power_data.get(eid) or [])]
-                if missing_stat_ids:
-                    from homeassistant.components.recorder import get_instance, history
-                    from homeassistant.components.recorder.util import session_scope
-                    from .heat_pump_history_fallback import hourly_means
-                    history_start = dt_util.as_utc(boundaries[0])
-                    history_end = dt_util.as_utc(min(now, boundaries[-1])).replace(
-                        minute=0, second=0, microsecond=0)
-                    def _query_missing_power_history():
-                        with session_scope(hass=hass, read_only=True) as session:
-                            return history.get_significant_states_with_session(
-                                hass, session, history_start, history_end,
-                                missing_stat_ids, None, True, False, False, True)
-                    raw_history = await get_instance(hass).async_add_executor_job(
-                        _query_missing_power_history)
-                    fallback_counts = {}
-                    for eid in missing_stat_ids:
-                        unit = next((units[k] for k, value in source_ids.items()
-                                     if value == eid), None)
-                        points = hourly_means((raw_history or {}).get(eid, []),
-                                              history_start, history_end, unit)
-                        if points:
-                            power_data[eid] = points
-                        fallback_counts[eid] = len(points)
-                    for detail in allocation_diagnostics.values():
-                        detail['state_history_fallback_hours'] = fallback_counts
-                        detail['state_history_fallback_policy'] = (
-                            'complete hours only; >=95% coverage; <=20-minute sample gaps')
-                # Recorder statistics requested in W regardless of entity units.
-                normalized_units = {key: "W" for key in source_ids}
-                for i, row in enumerate(rows):
-                    if row["consumption_kwh"] is None or boundaries[i] > now:
-                        continue
-                    begin = dt_util.as_utc(boundaries[i])
-                    finish = min(dt_util.as_utc(boundaries[i+1]), dt_util.as_utc(now))
-                    # Only complete UTC hours; avoid claiming coverage for partial hours.
-                    finish = finish.replace(minute=0, second=0, microsecond=0)
-                    if finish <= begin:
-                        continue
-                    detail = allocation_diagnostics[row["month"]]
-                    result = allocate_month(power_data, source_ids, normalized_units,
-                                            begin, finish, row["consumption_kwh"], diagnostics=detail)
-                    if result:
-                        row.update(result)
-                        # This is a *modelled* tariff-equivalent amount, not a
-                        # historical invoice. Only fixed tariff configurations
-                        # qualify; TOU/dynamic rates require dated price history.
-                        # Reuse the canonical Finance Engine, not a second
-                        # independent tariff interpretation.
-                        finance = core.finance.summary() or {}
-                        tariff_cfg = (core.registry.data.get("sources", {}) or {}).get("tariffs", {}) or {}
-                        mode = str(finance.get("tariff_mode") or tariff_cfg.get("tariff_mode") or "fixed").lower()
-                        row["cost_status"] = "Finance tariff evidence unavailable"
-                        if not finance.get("configured"):
-                            row["cost_status"] = "Finance tariff not configured"
-                        elif mode == "fixed":
-                            try:
-                                rate = float(finance.get("import_tariff"))
-                                if 0 <= rate < 100:
-                                    row["cost"] = round(result["allocated_grid_kwh"] * rate, 2)
-                                    row["cost_method"] = "Modelled grid allocation at current fixed tariff; not historical billing"
-                                    row["cost_status"] = "Fixed tariff allocation available"
-                            except (TypeError, ValueError):
-                                row["cost_status"] = "Canonical fixed import tariff unavailable"
-                        elif mode in ("time_of_use", "dynamic"):
-                            # Price each allocated grid kWh at the timestamp of
-                            # its measured hourly allocation, not a monthly average.
-                            from datetime import datetime
-                            from math import isfinite
-                            engine = core.finance
-                            slots = engine._dynamic_slots(tariff_cfg) if mode == "dynamic" else []
-                            periods = engine._tou_periods(tariff_cfg) if mode == "time_of_use" else []
-                            prices = []
-                            for timestamp, kwh in result.get("allocated_grid_hourly", []):
-                                when = datetime.fromisoformat(timestamp)
-                                if mode == "dynamic":
-                                    rate, _ = engine._dynamic_rate_for_datetime(when, slots)
-                                else:
-                                    # Unlike _tou_rate_for_datetime, uncovered
-                                    # hours are missing evidence, not a zero tariff.
-                                    from homeassistant.util import dt as dt_util
-                                    local = dt_util.as_local(when)
-                                    minute = local.hour * 60 + local.minute
-                                    matching = [period for period in periods if
-                                        engine._period_matches(minute, period["start_minute"], period["end_minute"])]
-                                    rate = matching[0]["import_tariff"] if len(matching) == 1 else None
-                                try:
-                                    rate = float(rate) if rate is not None else None
-                                except (TypeError, ValueError):
-                                    rate = None
-                                if rate is None or not isfinite(rate) or not 0 <= rate < 100:
-                                    prices = []
-                                    break
-                                prices.append((kwh, rate))
-                            if prices and len(prices) == len(result.get("allocated_grid_hourly", [])):
-                                row["cost"] = round(sum(kwh * rate for kwh, rate in prices), 2)
-                                row["cost_method"] = f"Modelled hourly grid allocation × {mode} tariff schedule; not billed cost"
-                                row["cost_status"] = "Timestamped tariff evidence matched"
-                            else:
-                                row["cost_status"] = f"Unavailable: {mode} tariff missing historical hourly coverage"
-                        else:
-                            row["cost_status"] = "Unknown tariff mode"
-            except Exception as err:
-                # Preserve measured consumption and surface a bounded error category.
-                for detail in allocation_diagnostics.values():
-                    if detail.get("status") in ("not_checked", "checking"):
-                        detail["status"] = "recorder_power_query_failed"
-                        detail["error_type"] = type(err).__name__
-    values = [r["consumption_kwh"] for r in rows if r["consumption_kwh"] is not None]
     attributed = [r for r in rows if r.get("grid_share") is not None]
     complete = bool(values) and len(attributed) == len(values) and total_consumption > 0
     totals = {}
     if complete:
         for field in ("pv_share", "grid_share", "self_sufficiency", "battery_share", "unallocated_share"):
             totals[field] = round(sum(r["consumption_kwh"] * r[field] for r in attributed) / total_consumption, 1)
+        covered = [r["covered_grid_cost"] for r in attributed if r.get("covered_grid_cost") is not None]
+        totals["covered_grid_cost"] = round(sum(covered), 4) if covered else None
+        totals["priced_grid_kwh"] = sum(r.get("priced_grid_kwh") or 0 for r in attributed)
+        totals["unpriced_grid_kwh"] = sum(r.get("unpriced_grid_kwh") or 0 for r in attributed)
         if all(r.get("cost") is not None for r in attributed):
             totals["cost"] = round(sum(r["cost"] for r in attributed), 2)
     # Always expose a reason when cost cannot be populated. No tariff
@@ -888,7 +709,7 @@ async def _websocket_heat_pump_monthly_energy(hass, connection, msg) -> None:
         "currency": str((core.registry.data.get("sources", {}) or {}).get("tariffs", {}).get("currency") or "CHF").upper()[:4],
         "cost_diagnostics": cost_diagnostics,
         "allocation_diagnostics": allocation_diagnostics,
-        "status": "Measured monthly Recorder consumption. Source shares are modelled, not directly metered. Cost uses the canonical Finance Engine fixed tariff when available, and is not historical billed cost."})
+        "status": "Measured monthly Recorder consumption. Source shares use the Registered Device Economics hourly evidence for matching whole-unit meters. Covered costs are estimates."})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/battery_day_history"})
@@ -1718,7 +1539,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title="AION EMS Zeus",
         sidebar_icon="mdi:lightning-bolt",
-        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-749-forecast-rc4-4",
+        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-1611-forecast",
         config={"version": version, "domain": DOMAIN},
         require_admin=False,
     )
@@ -1729,7 +1550,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-749-forecast-rc4-4",
+        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-1611-forecast",
         config={"version": version, "domain": DOMAIN, "forecast_lab": True},
         require_admin=True,
     )
@@ -1742,7 +1563,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-command-center",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-749-kiosk-rc4-4",
+        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-1611-kiosk",
         config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
         require_admin=False,
     )

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from .finance_evidence import fixed_projection_rates, hourly_meter_finance_rows
 from .measurement_evidence import finite_number, project_completed_measurements
 from .heat_pump_power import choose_circuit_power, is_whole_system_meter
 import math
+import logging
 
 from .heat_pump_spf import circuit_efficiency
 from .heat_pump_recorder_reader import HeatPumpRecorderReader
 from .heat_pump_period_windows import completed_period_windows
 from .device_roles import is_consuming_load
-from .period_authority import canonical_period_windows, date_in_period
+from .period_authority import accounting_year_start, canonical_period_windows, date_in_period, trusted_data_epoch
 from .forecast_v2_baseline import reconciled_hourly_baseline
 from .forecast_v2_guard import condition_fallback
 from .battery_projection import battery_projection_step
@@ -26,6 +28,8 @@ from homeassistant.util import dt as dt_util
 from homeassistant.components.energy import async_get_manager
 from homeassistant.components.recorder import get_instance, history
 from homeassistant.components.recorder.util import session_scope
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class HistoricalAnalyticsEngine:
@@ -57,6 +61,9 @@ class HistoricalAnalyticsEngine:
         # legitimately have Grid + Solar + Battery without a mapped house-energy
         # statistic.  Recorder hourly mean power is integrated to kWh only when
         # canonical hourly energy-change statistics are unavailable.
+        self._ha_finance_meter_hourly: list[dict[str, Any]] | None = None
+        self._ha_finance_gross_exclusions: frozenset[str] = frozenset()
+        self._ha_finance_other_generation = False
         self._ha_finance_grid_hourly: list[dict[str, Any]] = []
         self._ha_finance_grid_hourly_status: dict[str, Any] = {"status": "Not loaded"}
 
@@ -148,6 +155,8 @@ class HistoricalAnalyticsEngine:
             pass
 
         entity_ids = sorted({entity_id for values in selected_groups.values() for entity_id in values})
+        self._ha_finance_meter_hourly = None
+        self._ha_finance_meter_audit = {"status": "Recorder finance query not run"}
         if not entity_ids:
             self._ha_energy_days = {}
             self._ha_daily_provenance = {}
@@ -402,6 +411,44 @@ class HistoricalAnalyticsEngine:
             # use the signed grid-power sensor and its configured sign convention.
             # Only completed Recorder hours are integrated, so a partial current
             # hour is never extrapolated to a full hour.
+            finance_cfg = (self.registry.data.get("sources", {}) or {}).get("tariffs") or {}
+            finance_groups = {key: selected_groups.get(key, []) for key in roles}
+            # The same meter registered on multiple channels does not prove
+            # separate gross flows. Keep grid pricing independent of this check.
+            from collections import Counter
+            occurrences = Counter(entity for group in finance_groups.values() for entity in group)
+            self._ha_finance_gross_exclusions = frozenset(
+                key for key, group in finance_groups.items() if any(occurrences[entity] > 1 for entity in group)
+            )
+            if any(device.get("hybrid_inverter") for device in self.registry.data.get("devices", [])):
+                self._ha_finance_gross_exclusions |= {"solar_energy_kwh"}
+            self._ha_finance_other_generation = any(
+                mappings.get(f"{source}_{field}")
+                for source in ("wind", "generator") for field in ("power", "energy_today", "energy_total")
+            )
+            fin_ids = sorted({entity for group in finance_groups.values() for entity in group})
+            if finance_cfg.get("enabled") and fin_ids:
+                start_utc = dt_util.as_utc(analysis_start_local)
+                if (epoch := trusted_data_epoch()) is not None:
+                    start_utc = max(start_utc, dt_util.as_utc(epoch))
+                end_utc = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0)
+                try:
+                    response = await self.hass.services.async_call("recorder", "get_statistics", {
+                        "statistic_ids": fin_ids, "start_time": start_utc - timedelta(hours=1),
+                        "end_time": end_utc, "period": "hour", "types": ["sum"], "units": {"energy": "kWh"},
+                    }, blocking=True, return_response=True)
+                    meter_audit = {"status": "Recorder finance query completed"}
+                    self._ha_finance_meter_hourly = await self.hass.async_add_executor_job(
+                        hourly_meter_finance_rows, (response or {}).get("statistics", response or {}),
+                        finance_groups, start_utc, end_utc, self._ha_stat_datetime, meter_audit,
+                    )
+                    meter_audit["gross_excluded_channels"] = sorted(self._ha_finance_gross_exclusions)
+                    self._ha_finance_meter_audit = meter_audit
+                except Exception as err:
+                    self._ha_finance_meter_audit = {"status": "Recorder finance query failed", "error_type": type(err).__name__}
+                    _LOGGER.debug("Dated grid meter statistics unavailable: %s", err)
+                    self._ha_finance_meter_hourly = []
+
             self._ha_finance_grid_hourly = []
             self._ha_finance_grid_hourly_status = {"status": "Not available"}
             grid_import_power_entity = str(mappings.get("grid_import_power") or "").strip()
@@ -412,7 +459,9 @@ class HistoricalAnalyticsEngine:
             if power_ids:
                 try:
                     finance_start = dt_util.start_of_local_day(now - timedelta(days=401))
-                    completed_hour_end = now.replace(minute=0, second=0, microsecond=0)
+                    if (epoch := trusted_data_epoch()) is not None:
+                        finance_start = max(finance_start, epoch)
+                    completed_hour_end = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0)
                     power_response = await self.hass.services.async_call(
                         "recorder", "get_statistics",
                         {
@@ -438,9 +487,8 @@ class HistoricalAnalyticsEngine:
                             stamp = self._ha_stat_datetime(prow.get("start"))
                             if watts is None or stamp is None:
                                 continue
-                            local_stamp = dt_util.as_local(stamp)
-                            bucket = local_stamp.replace(minute=0, second=0, microsecond=0)
-                            if bucket >= completed_hour_end:
+                            bucket = dt_util.as_utc(stamp)
+                            if bucket < dt_util.as_utc(finance_start) or bucket + timedelta(hours=1) > dt_util.as_utc(now):
                                 continue
                             key = bucket.isoformat()
                             target = finance_by_start.setdefault(key, {"start": key})
@@ -783,6 +831,9 @@ class HistoricalAnalyticsEngine:
                     row["house_energy_kwh_method"] = "home_assistant_energy_flow_balance"
                     row["house_energy_kwh_source"] = "derived from HA Energy statistics"
 
+        # Filter the per-refresh projection, retaining archived rows on disk.
+        daily = {day: row for day, row in daily.items()
+                 if date_in_period(datetime.fromisoformat(day).date(), "total", now.date())}
         ordered_days = sorted(daily)
         rows = [daily[d] for d in ordered_days]
         yesterday_key = (now.date() - timedelta(days=1)).isoformat()
@@ -884,7 +935,7 @@ class HistoricalAnalyticsEngine:
         # Rolling windows are still exposed separately for comparisons/averages.
         today_date = now.date()
         period_windows = canonical_period_windows(now)
-        week_start = period_windows["week"].start.date()
+        week_start = (today_date - timedelta(days=today_date.weekday()))
         previous_week_start = week_start - timedelta(days=7)
         # Comparisons use an aligned prior window. On Monday, for example, the
         # current week is compared with the previous Monday only rather than a
@@ -900,13 +951,10 @@ class HistoricalAnalyticsEngine:
             previous_month_last,
         )
 
-        year_start = today_date.replace(month=1, day=1)
-        previous_year_start = year_start.replace(year=year_start.year - 1)
-        try:
-            previous_year_end = today_date.replace(year=today_date.year - 1)
-        except ValueError:
-            # 29 February compares with 28 February in a non-leap prior year.
-            previous_year_end = today_date.replace(year=today_date.year - 1, day=28)
+        year_start = accounting_year_start(today_date)
+        previous_year_start = accounting_year_start(year_start - timedelta(days=1))
+        previous_year_end = min(year_start - timedelta(days=1),
+                                previous_year_start + (today_date - year_start))
 
         dated_rows = [(datetime.fromisoformat(day).date(), row) for day, row in zip(ordered_days, rows)]
         week_rows = [row for day, row in dated_rows if date_in_period(day, "week", today_date)]
@@ -917,6 +965,14 @@ class HistoricalAnalyticsEngine:
         rolling_30_rows = [row for day, row in dated_rows if today_date - timedelta(days=29) <= day <= today_date]
         completed_7_rows = [row for day, row in dated_rows if today_date - timedelta(days=7) <= day < today_date]
         completed_30_rows = [row for day, row in dated_rows if today_date - timedelta(days=30) <= day < today_date]
+        self.finance_today_measurements = project_completed_measurements({**today_row, "date": today_key}, {
+            key: {"method": "recorder_current_day"} for key, rows in self._ha_energy_days.items()
+            if today_key in rows and key not in mapped_today
+            and not (key == "solar_energy_kwh" and hybrid_true_pv_configured)
+        })
+        for key in mapped_today:
+            if key in self.finance_today_measurements and finite_number(mapped_today[key]) is not None:
+                self.finance_today_measurements[key] = mapped_today[key]
         self._comparison_measurements = [
             project_completed_measurements(row, recorder_overlays.get(day.isoformat(), {}))
             for day, row in dated_rows if today_date - timedelta(days=45) <= day < today_date
@@ -5211,6 +5267,13 @@ class ForecastEngine:
             "guardrail_percent": 12.5,
         }
 
+        # Read-only pricing inputs from the existing V2 calculation. Keep this
+        # off the public forecast sensor and outside the forecasting algorithm.
+        self.finance_hours = tuple(
+            (row["time"], row["solar_power_w"], row["house_power_w"],
+             row["grid_import_power_w"], row["grid_export_power_w"])
+            for row in hourly
+        )
         self.last = {
             "status": "Ready" if production_history_ready else "Waiting",
             "forecast_engine_mode": forecast_mode,
@@ -5304,9 +5367,8 @@ class OptimizerEngine:
         charge_w, discharge_w = fw("battery_charge_power"), fw("battery_discharge_power")
         soc = flows.get("battery_soc_percent")
         available_surplus_w = max(export_w, solar_w - house_w - charge_w, 0.0)
-        tariff = self.registry.data.get("tariffs", {}) or {}
-        import_tariff = self._number(tariff.get("import_tariff"), 0.0)
-        export_tariff = self._number(tariff.get("export_tariff"), 0.0)
+        tariff = self.registry.data.get("sources", {}).get("tariffs", {}) or {}
+        import_tariff, export_tariff = fixed_projection_rates(tariff)
         currency = str(tariff.get("currency") or "CHF")
         devices = [d for d in self.registry.data.get("devices", []) if d.get("enabled", True)]
         candidates = [d for d in devices if SchedulerEngine._is_flexible_load(d)[0]]
@@ -5320,7 +5382,8 @@ class OptimizerEngine:
             required=max(self._number(device.get("rated_power_w"),0.0), current, 500.0)
             runtime=max(self._number(device.get("runtime_minutes"),60.0),15.0)
             energy=required*runtime/60000.0
-            saving=max(import_tariff-export_tariff,0.0)*energy
+            covered = min(energy, max(0.0, export_w) * runtime / 60000)
+            saving = covered * (import_tariff - export_tariff) if None not in (import_tariff, export_tariff) else None
             idle = current <= max(10.0, required * 0.08)
             if idle and available_surplus_w >= required * 0.75:
                 action="Run now"; reason=f"Solar surplus ({available_surplus_w:.0f} W) can cover most of this device's expected demand."; confidence=min(97,72+int(available_surplus_w/max(required,1)*12))
@@ -5355,7 +5418,7 @@ class OptimizerEngine:
                 "required_power_w": round(required, 1),
                 "recommended_duration_minutes": round(runtime),
                 "expected_energy_kwh": round(energy, 3),
-                "estimated_saving": round(saving, 2),
+                "estimated_saving": round(saving, 2) if saving is not None else None,
                 "currency": currency,
             })
         if not recommendations:
@@ -5731,10 +5794,9 @@ class SchedulerEngine:
         forecast = self.forecast.summary()
         optimizer = self.optimizer.summary()
         tariffs = self.registry.data.get("sources", {}).get("tariffs", {})
-        import_rate = self._number(tariffs.get("import_tariff"), 0.0)
-        export_rate = self._number(tariffs.get("export_tariff"), 0.0)
+        import_rate, export_rate = fixed_projection_rates(tariffs)
         currency = str(tariffs.get("currency") or "CHF").upper()[:4]
-        tariff_enabled = bool(tariffs.get("enabled"))
+        tariff_enabled = None not in (import_rate, export_rate)
         now = datetime.now(timezone.utc)
 
         # Build a rolling 48-hour planning horizon from *now*, not from the
@@ -6063,7 +6125,8 @@ class SchedulerEngine:
         total_energy = round(sum(x["expected_energy_kwh"] for x in schedule), 3)
         supported_energy = round(sum(x["expected_energy_kwh"] for x in supported), 3)
         supported_solar_energy = round(sum(x["expected_energy_kwh"] * x["solar_coverage_percent"] / 100.0 for x in supported), 3)
-        total_saving = round(sum(x.get("estimated_saving") or 0 for x in supported), 3) if tariff_enabled and supported else (0.0 if tariff_enabled and schedule and supported else None)
+        total_saving = (round(sum(x["estimated_saving"] for x in supported), 3)
+                        if supported and all(x.get("estimated_saving") is not None for x in supported) else None)
         avg_solar = round(sum(x["solar_coverage_percent"] for x in schedule) / len(schedule), 1) if schedule else 0.0
 
         roles: dict[str, dict[str, Any]] = {}
@@ -6404,9 +6467,9 @@ class DeviceAnalyticsEngine:
                 friendly = str((state.attributes.get("friendly_name") if state else "") or "").lower()
                 configured_type = str(device.get("energy_type") or "auto").lower()
                 identifier = f"{entity_id.lower()} {friendly}"
-                daily_meter = configured_type == "daily" or state_class == "measurement" or any(
+                daily_meter = configured_type == "daily" or (configured_type != "total_increasing" and state_class != "total_increasing" and (state_class == "measurement" or any(
                     token in identifier for token in ("today", "daily", "day_energy", "energy_day", "daily_energy")
-                )
+                )))
 
                 rows = [r for r in list((raw_history or {}).get(entity_id) or []) if isinstance(r, dict)]
                 rows.sort(key=lambda r: self._statistics_start_datetime(r.get("start")) or datetime.min.replace(tzinfo=timezone.utc))
@@ -6414,30 +6477,39 @@ class DeviceAnalyticsEngine:
                 # Completed days: use Recorder change for cumulative meters, with
                 # a reset-safe Recorder-sum growth fallback where change is absent.
                 previous_sum: float | None = None
+                previous_date = None
+                seen_days = set()
                 used_sum_growth = False
                 for row in rows:
                     stamp = self._statistics_start_datetime(row.get("start"))
                     if stamp is None:
                         continue
-
+                    day = dt_util.as_local(stamp).date()
+                    if day >= now.date():
+                        continue
+                    key = day.isoformat()
+                    if day in seen_days:
+                        result.get(entity_id, {}).pop(key, None)
+                        previous_sum = None
+                        previous_date = None
+                        continue
+                    seen_days.add(day)
+                    adjacent = previous_date == day - timedelta(days=1)
+                    previous_date = day
                     if daily_meter:
                         value = self._num_stat(row.get("max"))
                         if value is None:
                             value = self._num_stat(row.get("state"))
                     else:
-                        value = self._num_stat(row.get("change"))
                         current_sum = self._num_stat(row.get("sum"))
-                        if value is None and current_sum is not None and previous_sum is not None:
+                        value = self._num_stat(row.get("change")) if adjacent else None
+                        if adjacent and value is None and current_sum is not None and previous_sum is not None:
                             growth = current_sum - previous_sum
-                            value = growth if growth >= -0.001 else None
-                            used_sum_growth = value is not None
-                        if current_sum is not None:
-                            previous_sum = current_sum
-
-                    if value is None or value < -0.001:
-                        continue
-                    day = dt_util.as_local(stamp).date().isoformat()
-                    result.setdefault(entity_id, {})[day] = round(max(value, 0.0), 4)
+                            value = growth if growth >= 0 else None
+                            used_sum_growth |= value is not None
+                        previous_sum = current_sum
+                    if value is not None and value >= 0:
+                        result.setdefault(entity_id, {})[key] = round(value, 4)
 
                 # Current local day: aggregate hourly Recorder evidence instead of
                 # trusting an incomplete day bucket. For total_increasing meters,
@@ -7268,11 +7340,7 @@ class DeviceAnalyticsEngine:
 
     @staticmethod
     def _num_stat(value: Any) -> float | None:
-        try:
-            value = float(value)
-            return value if value == value else None
-        except (TypeError, ValueError):
-            return None
+        return finite_number(value)
 
     @staticmethod
     def _statistics_start_datetime(value: Any) -> datetime | None:
@@ -7293,29 +7361,37 @@ class DeviceAnalyticsEngine:
                 return None
         return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
 
-    def _recorder_periods(self, device: dict[str, Any], today: str) -> dict[str, float] | None:
+    def _recorder_periods(self, device: dict[str, Any], today: str) -> dict[str, Any] | None:
         entity_id = str(device.get("energy_entity") or "")
         rows = self._recorder_days.get(entity_id)
         if not rows:
             return None
         today_date = datetime.fromisoformat(today).date()
         values = {"today": 0.0, "week": 0.0, "month": 0.0, "year": 0.0, "tracked": 0.0}
+        available = set()
         for day, energy in rows.items():
             try:
                 day_date = datetime.fromisoformat(day).date()
             except (TypeError, ValueError):
                 continue
-            value = max(float(energy or 0), 0.0)
+            value = finite_number(energy)
+            if value is None or value < 0 or not date_in_period(day_date, "total", today_date):
+                continue
+            available.add("total")
             values["tracked"] += value
             if day == today:
                 values["today"] = value
+                available.add("today")
             if date_in_period(day_date, "week", today_date):
                 values["week"] += value
+                available.add("week")
             if date_in_period(day_date, "month", today_date):
                 values["month"] += value
+                available.add("month")
             if date_in_period(day_date, "year", today_date):
                 values["year"] += value
-        return values
+                available.add("year")
+        return {**values, "available": sorted(available)}
 
     @staticmethod
     def _row_energy(row: dict[str, Any]) -> float:
@@ -7336,6 +7412,12 @@ class DeviceAnalyticsEngine:
             row = devices.get(device_id)
             if not isinstance(row, dict):
                 continue
+            try:
+                day_date = datetime.fromisoformat(day).date()
+            except (TypeError, ValueError):
+                continue
+            if not date_in_period(day_date, "total", today_date):
+                continue
             energy = self._row_energy(row)
             runtime = self._row_runtime(row)
             tracked_energy += energy
@@ -7343,11 +7425,7 @@ class DeviceAnalyticsEngine:
             tracked_days += 1
             if day == today:
                 today_stored = energy
-            try:
-                day_date = datetime.fromisoformat(day).date()
-            except (TypeError, ValueError):
-                day_date = None
-            if day_date is not None and date_in_period(day_date, "week", today_date):
+            if date_in_period(day_date, "week", today_date):
                 week_energy += energy
                 week_runtime += runtime
             if day_date is not None and date_in_period(day_date, "month", today_date):
@@ -7644,9 +7722,18 @@ class DeviceAnalyticsEngine:
             runtime = round(float(row.get("runtime_minutes", 0) or 0), 1)
             period = self._period_totals(device_id, today)
             recorder = self._recorder_periods(device, today)
+            available_periods = set(recorder["available"]) if recorder is not None else set()
+            if measured_energy is not None and measured_method != "measured_total_increasing_delta":
+                available_periods.add("today")
             if recorder is not None:
-                energy = round(recorder["today"], 3)
-                energy_method = "ha_recorder_daily_statistics"
+                if "today" in recorder["available"]:
+                    energy = round(recorder["today"], 3)
+                    energy_method = "ha_recorder_daily_statistics"
+                elif measured_energy is not None:
+                    # Add a separately measured live day only when Recorder has
+                    # no bucket for it. Do not overwrite a measured zero.
+                    for name in ("week", "month", "year", "tracked"):
+                        recorder[name] += energy
                 week_energy = recorder["week"]
                 month_energy = recorder["month"]
                 year_energy = recorder["year"]
@@ -7671,6 +7758,7 @@ class DeviceAnalyticsEngine:
                 if heating_e and dhw_e:
                     hp_periods = [self._recorder_periods({"energy_entity": eid}, today) for eid in hp_entities]
                     if all(rowp is not None for rowp in hp_periods):
+                        available_periods = set.intersection(*(set(rowp["available"]) for rowp in hp_periods))
                         energy = round(sum(rowp["today"] for rowp in hp_periods), 3)
                         week_energy = sum(rowp["week"] for rowp in hp_periods)
                         month_energy = sum(rowp["month"] for rowp in hp_periods)
@@ -7679,8 +7767,13 @@ class DeviceAnalyticsEngine:
                         energy_method = "ha_recorder_hp_split_electrical_statistics"
                         hp_split_period_used = True
 
-            lifetime_total = None if hp_split_period_used else self._lifetime_total_energy(device)
+            lifetime_total = (
+                None if hp_split_period_used or trusted_data_epoch() is not None
+                else self._lifetime_total_energy(device)
+            )
             total_display = lifetime_total if lifetime_total is not None else tracked_energy
+            if lifetime_total is not None:
+                available_periods.add("total")
             total_method = "meter_lifetime_total" if lifetime_total is not None else "zeus_tracked_total"
             total_energy += energy
             total_runtime += runtime
@@ -8553,6 +8646,7 @@ class DeviceAnalyticsEngine:
                 "energy_year_kwh": round(year_energy, 3),
                 "energy_total_kwh": round(total_display, 3),
                 "energy_tracked_total_kwh": round(tracked_energy, 3),
+                "energy_periods_available": sorted(available_periods),
                 "total_method": total_method,
                 "tracked_days": int(period["tracked_days"]),
                 "runtime_today_minutes": runtime,
