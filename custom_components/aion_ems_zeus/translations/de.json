@@ -15,5 +15,35 @@
     "abort": {
       "already_configured": "AION EMS Zeus is already configured."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Prognose im Schattenbetrieb",
+        "description": "Optionale Datenerfassung mit der gespeicherten PV-Geometrie. Die Betriebsprognose bleibt unverändert.",
+        "data": {
+          "enabled": "Schattenbetrieb aktivieren",
+          "pv_source_verified": "Zugeordneter Sensor misst ausschliesslich PV-Erzeugung",
+          "battery_present": "Batterie vorhanden",
+          "solar_limit_w": "Solarleistungsgrenze für die Projektion (W)"
+        }
+      }
+    },
+    "error": {
+      "shadow_configuration_invalid": "Die gespeicherte Schattenkonfiguration ist ungültig. Details stehen im Home-Assistant-Protokoll.",
+      "shadow_core_unavailable": "Zeus wird noch geladen. Öffnen Sie die Optionen nach dem Start der Integration erneut.",
+      "shadow_pv_confirmation_required": "Bestätigen Sie, dass der zugeordnete Energiesensor ausschliesslich PV-Erzeugung misst.",
+      "shadow_power_limit_invalid": "Geben Sie eine positive Solarleistungsgrenze für die Projektion in Watt ein.",
+      "shadow_pv_mapping_missing": "Speichern Sie zuerst einen PV-Gesamtenergiesensor in der Zeus-Energiezuordnung.",
+      "shadow_pv_mapping_ambiguous": "Der PV-Gesamtenergiesensor ist auch einer anderen Energierolle zugeordnet. Der Schattenbetrieb benötigt eine eindeutige PV-Quelle.",
+      "shadow_hybrid_unverified": "Das Geräteregister enthält einen Hybridwechselrichter oder einen uneindeutigen Datensatz. Diese Konfiguration muss separat geprüft werden.",
+      "shadow_pv_unavailable": "Der zugeordnete PV-Gesamtenergiesensor fehlt oder ist unbekannt oder nicht verfügbar.",
+      "shadow_pv_invalid_reading": "Der PV-Sensor muss einen endlichen, nicht negativen Energiewert liefern.",
+      "shadow_pv_sensor_class": "Der PV-Gesamtenergiesensor benötigt die Geräteklasse energy und die Zustandsklasse total_increasing.",
+      "shadow_pv_sensor_unit": "Der PV-Gesamtenergiesensor muss Energie in Wh, kWh oder MWh melden.",
+      "shadow_geometry_missing": "In Zeus ist keine PV-Geometrie gespeichert. Speichern Sie Leistung, Azimut und Neigung für jedes Modulfeld.",
+      "shadow_geometry_invalid": "Bei einem gespeicherten PV-Modulfeld fehlen gültige Angaben zu Leistung, Azimut oder Neigung.",
+      "shadow_model_invalid": "Die gespeicherte Modellkennung für den Schattenbetrieb ist ungültig."
+    }
   }
 }

@@ -9,6 +9,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from ..verified_irradiance_history import capture_hourly_pair
 from ..irradiance_evidence_quality import evidence_quality
+from ..measurement_evidence import energy_value, finite_number
 
 STORAGE_VERSION = 1
 STORAGE_KEY = "aion_ems_zeus.weather_history"
@@ -39,11 +40,7 @@ class WeatherHistoryEngine:
 
     @staticmethod
     def _num(value: Any) -> float | None:
-        try:
-            value = float(value)
-            return value if value == value else None
-        except (TypeError, ValueError):
-            return None
+        return finite_number(value)
 
     @staticmethod
     def _average(record: dict[str, Any], key: str) -> float | None:
@@ -128,41 +125,12 @@ class WeatherHistoryEngine:
                 rows = [row for row in list((raw_stats or {}).get(statistic_id) or []) if isinstance(row, dict)]
                 rows.sort(key=lambda row: str(row.get("start") or ""))
                 previous_sum: float | None = None
+                previous_date = None
+                seen_dates = set()
+                duplicate_dates = set()
                 for row in rows:
-                    # Recorder's ``sum`` is monotonic across source resets and is
-                    # therefore the most reliable way to obtain a calendar-day
-                    # amount from daily-reset energy meters.  The difference
-                    # between adjacent daily sum snapshots equals that day's
-                    # measured energy, matching the Energy dashboard semantics.
-                    sum_value = self._num(row.get("sum"))
-                    sum_delta = None
-                    if sum_value is not None and previous_sum is not None:
-                        candidate = sum_value - previous_sum
-                        if candidate >= -0.001:
-                            sum_delta = max(candidate, 0.0)
-                    if sum_value is not None:
-                        previous_sum = sum_value
-
-                    if daily_meter:
-                        delta = sum_delta
-                        method = "ha_recorder_sum_delta"
-                        if delta is None:
-                            delta = self._num(row.get("max"))
-                            method = "ha_recorder_daily_max"
-                        if delta is None:
-                            delta = self._num(row.get("state"))
-                            method = "ha_recorder_daily_state"
-                        if delta is None:
-                            delta = self._num(row.get("change"))
-                            method = "ha_recorder_daily_change_fallback"
-                    else:
-                        delta = self._num(row.get("change"))
-                        method = "ha_recorder_daily_change"
-                        if delta is None:
-                            delta = sum_delta
-                            method = "ha_recorder_sum_delta"
                     start_value = row.get("start")
-                    if delta is None or start_value is None or delta < -0.001:
+                    if start_value is None:
                         continue
                     if isinstance(start_value, datetime):
                         stamp = start_value
@@ -174,11 +142,13 @@ class WeatherHistoryEngine:
                     else:
                         try:
                             # WebSocket-style responses use milliseconds.
-                            numeric = float(start_value)
+                            numeric = finite_number(start_value)
+                            if numeric is None:
+                                continue
                             if numeric > 10_000_000_000:
                                 numeric /= 1000.0
                             stamp = datetime.fromtimestamp(numeric, tz=timezone.utc)
-                        except (TypeError, ValueError, OSError):
+                        except (TypeError, ValueError, OverflowError, OSError):
                             continue
                     if stamp.tzinfo is None:
                         stamp = stamp.replace(tzinfo=timezone.utc)
@@ -186,9 +156,52 @@ class WeatherHistoryEngine:
                     if local_date >= local_today:
                         continue
                     day_key = local_date.isoformat()
+                    if local_date in seen_dates:
+                        duplicate_dates.add(local_date)
+                        for key in (energy_key, f"{energy_key}_source", f"{energy_key}_method"):
+                            days.get(day_key, {}).pop(key, None)
+                        previous_sum = None
+                        continue
+                    seen_dates.add(local_date)
+                    adjacent = previous_date == local_date - timedelta(days=1)
+                    previous_date = local_date
+                    # Recorder's ``sum`` is monotonic across source resets and is
+                    # therefore the most reliable way to obtain a calendar-day
+                    # amount from daily-reset energy meters.  The difference
+                    # between adjacent daily sum snapshots equals that day's
+                    # measured energy, matching the Energy dashboard semantics.
+                    sum_value = energy_value(row.get("sum"))
+                    sum_delta = None
+                    if adjacent and sum_value is not None and previous_sum is not None:
+                        candidate = sum_value - previous_sum
+                        if candidate >= 0:
+                            sum_delta = candidate
+                    previous_sum = sum_value
+
+                    if daily_meter:
+                        delta = sum_delta
+                        method = "ha_recorder_sum_delta"
+                        if delta is None:
+                            delta = self._num(row.get("max"))
+                            method = "ha_recorder_daily_max"
+                        if delta is None:
+                            delta = self._num(row.get("state"))
+                            method = "ha_recorder_daily_state"
+                        if delta is None:
+                            delta = energy_value(row.get("change")) if adjacent else None
+                            method = "ha_recorder_daily_change_fallback"
+                    else:
+                        delta = energy_value(row.get("change")) if adjacent else None
+                        method = "ha_recorder_daily_change"
+                        if delta is None:
+                            delta = sum_delta
+                            method = "ha_recorder_sum_delta"
+                    if delta is None or delta < 0 or local_date in duplicate_dates:
+                        continue
                     days.setdefault(day_key, {"date": day_key})[energy_key] = round(max(delta, 0.0), 4)
                     days[day_key][f"{energy_key}_source"] = statistic_id
                     days[day_key][f"{energy_key}_method"] = method
+            days = {day: row for day, row in days.items() if len(row) > 1}
             self._statistics_energy_days = days
             self._statistics_status = {
                 "status": "Ready" if days else "No completed statistic rows",
@@ -290,7 +303,7 @@ class WeatherHistoryEngine:
         joined = raw.get("energy_source") in ("ha_recorder_statistics", "current_mapped_state")
         actual_solar = self._num(raw.get("solar_energy_kwh")) if joined else None
         error = None
-        if forecast_solar is not None and forecast_solar > 0 and actual_solar is not None and actual_solar > 0:
+        if forecast_solar is not None and forecast_solar > 0 and actual_solar is not None:
             # Use a bounded symmetric percentage difference.  The previous
             # actual-only denominator could exceed 100% and collapse every
             # accuracy card to 0.0% even for valid positive forecast/actual

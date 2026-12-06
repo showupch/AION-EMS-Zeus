@@ -230,7 +230,9 @@ class IntelligenceEngine:
             "briefing": briefing,
             "summary": (top or {}).get("why_now") or optimizer.get("summary") or "Zeus intelligence is ready.",
             "limitations": [
-                "Forecast is history-based until weather integration is configured.",
+                ("Forecast uses matched weather and historical profiles; accuracy is not guaranteed."
+                 if (forecast or {}).get("weather_forecast_hours_48h", 0) >= 4 else
+                 "Forecast has limited matched weather evidence; historical profiles are used."),
                 "Tariff-aware savings require tariff data in a future release.",
             ],
             "safety": "Recommendations only. No autonomous device control.",
