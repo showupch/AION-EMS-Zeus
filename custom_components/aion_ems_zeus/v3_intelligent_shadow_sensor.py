@@ -48,7 +48,11 @@ class V3IntelligentShadowSensor(SensorEntity):
                     from datetime import date
                     r=source.day_export(date.fromisoformat(d)) or {}; a=r.get('verified_ha_energy_solar_kwh')
                     if r.get('day_completed') and type(a) in (int,float) and math.isfinite(a) and a>=0:self.data['actuals'][d]=a
-            report=source.day_export(target) or {}; capture=report.get('forecast_captured_at_utc'); result=None
+            report=source.day_export(target) or {}
+            alternative=report.get('v3_only_capture') or {}
+            if alternative.get('forecast_captured_at_utc') and (not report.get('forecast_captured_at_utc') or datetime.fromisoformat(alternative['forecast_captured_at_utc']) > datetime.fromisoformat(report['forecast_captured_at_utc'])):
+                report=alternative
+            capture=report.get('forecast_captured_at_utc'); result=None
             if capture:
                 result=self.data['captures'].get(capture)
                 if result is None:
@@ -60,7 +64,7 @@ class V3IntelligentShadowSensor(SensorEntity):
             self.data['actuals']={k:v for k,v in self.data['actuals'].items() if k>=str(today-timedelta(days=90))}
             await self.store.async_save(self.data)
             self._attr_native_value=result['candidate_kwh'] if result else None
-            self._attr_extra_state_attributes={**self.status('experimental_unvalidated' if result else 'waiting_for_capture'),**(result or {}),'archive_count':len(self.data['captures']),'completed_actual_count':len(self.data['actuals']),'observed_training_archive_days':len(self.data['history']),'latest_completed_comparison':latest_comparison(self.data['captures'].values(), self.data['actuals'])}
+            self._attr_extra_state_attributes={**self.status('experimental_unvalidated' if result else 'waiting_for_capture'),**(result or {}),'model_revision': (result or {}).get('model_revision', 'intelligent-physical-shadow-v1' if result else REVISION),'archive_count':len(self.data['captures']),'completed_actual_count':len(self.data['actuals']),'observed_training_archive_days':len(self.data['history']),'latest_completed_comparison':latest_comparison(self.data['captures'].values(), self.data['actuals'])}
         except Exception:
             _LOGGER.exception('Intelligent physical shadow refresh failed');self._attr_native_value=None;self._attr_extra_state_attributes=self.status('refresh_error')
         finally:self._busy=False;self.async_write_ha_state()

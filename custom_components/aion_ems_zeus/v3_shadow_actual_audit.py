@@ -131,8 +131,9 @@ def compare_completed_days(snapshots, rows, local_today):
 def preserve_daily_forecasts(existing, snapshots, timezone_name):
     """Retain the latest paired and latest V3-only captures per local date."""
     archive_fields = (
-        "target_date_local", "retrieved_at_utc", "local_timezone",
+        "target_date_local", "retrieved_at_utc", "local_timezone", "forward_candidates",
         "forecast_v2_kwh", "forecast_v3_kwh", "forecast_issue_time_verified",
+        "forecast_v2_generated_at", "forecast_v2_source", "forecast_v2_revision",
         "hourly_array_forecasts", "array_power_entities", "array_forecasts",
         "zeus_version", "model_revision", "secondary_weather_hours", "secondary_retrieved_at_utc",
     )
@@ -155,6 +156,18 @@ def preserve_daily_forecasts(existing, snapshots, timezone_name):
             if not paired:
                 archived["forecast_v2_kwh"] = None
             captures[paired] = captured, archived
-    return [row for day in sorted(selected)[-365:] for _, row in sorted(
-        selected[day].values(), key=lambda item: item[0]
-    )]
+        # Keep each model’s latest genuine paired capture independently.
+        if paired and isinstance(row.get("forward_candidates"), dict):
+            for model in ("meteoswiss", "adaptive", "intelligent"):
+                if valid_forecast(row["forward_candidates"].get(model)):
+                    key = "forward_" + model
+                    if key not in captures or captured > captures[key][0]:
+                        captures[key] = captured, {field: row.get(field) for field in archive_fields}
+    result = []
+    for day in sorted(selected)[-365:]:
+        unique = []
+        for _, row in sorted(selected[day].values(), key=lambda item: item[0]):
+            if row not in unique:
+                unique.append(row)
+        result.extend(unique)
+    return result

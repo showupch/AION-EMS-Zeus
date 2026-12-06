@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from homeassistant.components.frontend import async_remove_panel
+from homeassistant.components.frontend import DATA_PANELS, async_remove_panel
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -18,6 +18,7 @@ from .const import (
     PANEL_URL_PATH,
     ENERGY_FLOW_PANEL_URL_PATH,
     COMMAND_CENTER_PANEL_URL_PATH,
+    FORECAST_LAB_PANEL_URL_PATH,
     REGISTRY_STORAGE_KEY,
     REGISTRY_STORAGE_VERSION,
 )
@@ -46,7 +47,10 @@ class LifecycleManager:
     def remove_panel(self) -> bool:
         """Remove the integration-owned sidebar panel."""
         removed = False
-        for panel_path in (PANEL_URL_PATH, ENERGY_FLOW_PANEL_URL_PATH, COMMAND_CENTER_PANEL_URL_PATH):
+        for panel_path in (PANEL_URL_PATH, ENERGY_FLOW_PANEL_URL_PATH, COMMAND_CENTER_PANEL_URL_PATH,
+                           FORECAST_LAB_PANEL_URL_PATH):
+            if panel_path not in self.hass.data.get(DATA_PANELS, {}):
+                continue
             try:
                 async_remove_panel(self.hass, panel_path)
                 removed = True

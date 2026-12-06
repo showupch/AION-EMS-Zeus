@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
+import math
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -68,6 +69,16 @@ class PlanningEngine:
             return default
 
 
+    @staticmethod
+    def _optional_energy(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return None
+        try:
+            result = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return result if math.isfinite(result) and result >= 0 else None
+
     def _energy_flow_snapshot(self) -> dict[str, Any]:
         """Return the current read-only energy-flow state without assuming an API.
 
@@ -115,6 +126,26 @@ class PlanningEngine:
         expected_import = self._num(day.get("expected_grid_import_kwh"), max(0.0, expected_consumption - expected_solar))
         expected_export = self._num(day.get("expected_grid_export_kwh"), max(0.0, expected_solar - expected_consumption))
 
+        # Preserve the existing advisory snapshot and its calculations. Record
+        # separately which outputs are backed by an available forecast input.
+        solar_available = any(self._optional_energy(value) is not None for value in (
+            day.get("expected_solar_kwh"), forecast.get("expected_solar_following_24h_kwh"),
+        ))
+        home_available = (
+            any(self._optional_energy(value) is not None for value in (
+                day.get("expected_consumption_kwh"), forecast.get("expected_consumption_following_24h_kwh"),
+            ))
+            or expected_consumption > 0
+        )
+        forecast_availability = {
+            "expected_solar_kwh": solar_available,
+            "expected_consumption_kwh": home_available,
+            "expected_grid_import_kwh": solar_available and home_available
+            or self._optional_energy(day.get("expected_grid_import_kwh")) is not None,
+            "expected_grid_export_kwh": solar_available and home_available
+            or self._optional_energy(day.get("expected_grid_export_kwh")) is not None,
+        }
+
         finance = self.core.finance.summary() or {}
         import_tariff = self._num(finance.get("import_tariff"))
         export_tariff = self._num(finance.get("export_tariff"))
@@ -135,6 +166,7 @@ class PlanningEngine:
             "date": target_date,
             "created_at": datetime.now().astimezone().isoformat(),
             "immutable_pre_day_snapshot": True,
+            "forecast_availability": forecast_availability,
             "recommendation_only": True,
             "expected_solar_kwh": round(expected_solar, 3),
             "expected_consumption_kwh": round(expected_consumption, 3),
@@ -164,26 +196,7 @@ class PlanningEngine:
         matching measured row.  In particular, never turn a missing future
         measurement into 0 kWh and score it as a real outcome.
         """
-        historical = self.core.history.summary() or {}
-        completed_rows = historical.get("completed_30_days")
-        if not isinstance(completed_rows, list):
-            # Compatibility with older analytics payloads: filter the rolling
-            # history explicitly so today's collecting row cannot mature early.
-            candidates = historical.get("last_30_days")
-            if not isinstance(candidates, list):
-                candidates = historical.get("last_7_days")
-            candidates = candidates if isinstance(candidates, list) else []
-            today = datetime.now().astimezone().date()
-            completed_rows = []
-            for item in candidates:
-                if not isinstance(item, dict) or not item.get("date"):
-                    continue
-                try:
-                    item_date = datetime.fromisoformat(str(item.get("date"))).date()
-                except (TypeError, ValueError):
-                    continue
-                if item_date < today:
-                    completed_rows.append(item)
+        completed_rows = self.core.history.completed_comparison_measurements()
 
         measured_by_date = {
             str(item.get("date")): item
@@ -197,18 +210,39 @@ class PlanningEngine:
         for date_key in sorted(measured_by_date, reverse=True)[:31]:
             plan = self._plans.get(date_key)
             measured = measured_by_date[date_key]
-            measured_solar = self._num(measured.get("solar_energy_kwh"))
-            measured_home = self._num(measured.get("house_energy_kwh"))
-            measured_import = self._num(measured.get("grid_import_energy_kwh"))
-            measured_export = self._num(measured.get("grid_export_energy_kwh"))
-            expected_solar = self._num(plan.get("expected_solar_kwh")) if plan else 0.0
-            expected_home = self._num(plan.get("expected_consumption_kwh")) if plan else 0.0
-            expected_import = self._num(plan.get("expected_grid_import_kwh")) if plan else 0.0
-            expected_export = self._num(plan.get("expected_grid_export_kwh")) if plan else 0.0
-            delta = measured_solar - expected_solar if plan and expected_solar > 0 else None
+            provenance = measured.get("measurement_provenance") or {}
+
+            def measured_value(field):
+                return self._optional_energy(measured.get(field)) if provenance.get(field) else None
+
+            measured_solar = measured_value("solar_energy_kwh")
+            measured_home = measured_value("house_energy_kwh")
+            measured_import = measured_value("grid_import_energy_kwh")
+            measured_export = measured_value("grid_export_energy_kwh")
+            availability = (plan or {}).get("forecast_availability")
+
+            def expected_value(field):
+                number = self._optional_energy((plan or {}).get(field))
+                if number is None:
+                    return None
+                # Legacy snapshots used default zero without a presence flag.
+                present = availability.get(field) is True if isinstance(availability, dict) else number > 0
+                return number if present else None
+
+            comparison_forecast = {
+                field: expected_value(field) for field in (
+                    "expected_solar_kwh", "expected_consumption_kwh", "expected_grid_import_kwh",
+                    "expected_grid_export_kwh",
+                )
+            }
+            expected_solar = comparison_forecast["expected_solar_kwh"]
+            expected_home = comparison_forecast["expected_consumption_kwh"]
+            expected_import = comparison_forecast["expected_grid_import_kwh"]
+            expected_export = comparison_forecast["expected_grid_export_kwh"]
+            delta = measured_solar - expected_solar if measured_solar is not None and expected_solar is not None else None
             accuracy = None
             signed_error_percent = None
-            if plan and expected_solar > 0 and measured_solar >= 0:
+            if expected_solar is not None and expected_solar > 0 and measured_solar is not None:
                 accuracy = max(
                     0.0,
                     min(
@@ -220,7 +254,11 @@ class PlanningEngine:
             weather = str((plan or {}).get("weather_summary") or "Unknown weather")
             plan_confidence = self._num((plan or {}).get("confidence_percent")) if plan else None
             evidence_weight = max(0.0, min(1.0, (plan_confidence or 0.0) / 100.0)) if plan else 0.0
-            if accuracy is None:
+            if plan and (measured_solar is None or expected_solar is None):
+                reason = "Solar measurement or stored forecast is unavailable."
+                lesson = "Zeus excludes incomplete comparisons from learning."
+                evidence_level = "Unavailable"
+            elif accuracy is None:
                 reason = "No genuine pre-day plan is available for this date."
                 lesson = "Zeus needs a stored pre-day plan before it can learn from this day."
                 evidence_level = "Unavailable"
@@ -246,14 +284,16 @@ class PlanningEngine:
                     evidence_level = "Strong" if (plan_confidence or 0.0) >= 70.0 else "Moderate"
             rows.append({
                 "date": date_key,
+                "measurement_provenance": dict(measured.get("measurement_provenance") or {}),
                 "plan": plan,
-                "measured_solar_kwh": round(measured_solar, 3),
-                "measured_home_kwh": round(measured_home, 3),
-                "measured_grid_import_kwh": round(measured_import, 3),
-                "measured_grid_export_kwh": round(measured_export, 3),
-                "home_difference_kwh": round(measured_home - expected_home, 3) if plan else None,
-                "grid_import_difference_kwh": round(measured_import - expected_import, 3) if plan else None,
-                "grid_export_difference_kwh": round(measured_export - expected_export, 3) if plan else None,
+                "comparison_forecast": comparison_forecast,
+                "measured_solar_kwh": round(measured_solar, 3) if measured_solar is not None else None,
+                "measured_home_kwh": round(measured_home, 3) if measured_home is not None else None,
+                "measured_grid_import_kwh": round(measured_import, 3) if measured_import is not None else None,
+                "measured_grid_export_kwh": round(measured_export, 3) if measured_export is not None else None,
+                "home_difference_kwh": round(measured_home - expected_home, 3) if measured_home is not None and expected_home is not None else None,
+                "grid_import_difference_kwh": round(measured_import - expected_import, 3) if measured_import is not None and expected_import is not None else None,
+                "grid_export_difference_kwh": round(measured_export - expected_export, 3) if measured_export is not None and expected_export is not None else None,
                 "solar_difference_kwh": round(delta, 3) if delta is not None else None,
                 "solar_accuracy_percent": round(accuracy, 1) if accuracy is not None else None,
                 "signed_error_percent": round(signed_error_percent, 2) if signed_error_percent is not None else None,

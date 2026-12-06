@@ -11,6 +11,7 @@ from homeassistant.helpers import entity_registry as er, device_registry as dr
 from homeassistant.util import dt as dt_util
 
 from .const import DATA_LAKE_STORAGE_KEY, DATA_LAKE_STORAGE_VERSION
+from .measurement_evidence import energy_value
 
 
 class IntegrationHub:
@@ -1738,8 +1739,8 @@ class DataLake:
             mapped = {}
         for field in fields:
             item = mapped.get(field) or {}
-            value = item.get("value")
-            if isinstance(value, (int, float)):
+            value = energy_value(item.get("value"))
+            if value is not None:
                 return float(value), field, item.get("entity_id")
         return None, None, None
 
@@ -1772,6 +1773,7 @@ class DataLake:
         day boundaries, refreshes, and Home Assistant restarts.
         """
         value, field, entity_id = reading
+        value = energy_value(value)
         if value is None:
             daily.setdefault(f"{energy_key}_method", "power_integration")
             return

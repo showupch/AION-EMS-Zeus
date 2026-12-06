@@ -672,7 +672,7 @@ class RegistryEngine:
                 "solar_forecast_engine_mode": (
                     (self.data.get("home_settings") or {}).get("solar_forecast_engine_mode")
                     if (self.data.get("home_settings") or {}).get("solar_forecast_engine_mode") in ("legacy", "v2")
-                    else "legacy"
+                    else "v2"
                 ),
             },
             "safety": "No device control.",

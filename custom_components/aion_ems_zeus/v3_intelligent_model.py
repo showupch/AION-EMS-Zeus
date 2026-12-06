@@ -4,7 +4,7 @@ from datetime import datetime, date, timedelta, time, timezone
 from zoneinfo import ZoneInfo
 from .v3_adaptive_model import evaluate, secondary_components
 from .v3_shadow_arrays import hourly_poa, validate_arrays
-REVISION = 'intelligent-physical-shadow-v1'
+REVISION = 'intelligent-physical-shadow-v2'
 
 def valid(x):
     return type(x) in (int,float) and math.isfinite(x)
@@ -44,11 +44,18 @@ def observed(report,lat,lon):
     return dict(date=report['date_local'],geometry=geometry_key(arrays),base=base,actual=actual)
 
 def forecast(report,lat,lon,history):
-    gate=evaluate(report,lat,lon)
+    gate=evaluate(report,lat,lon,require_v2=False)
     if gate.get('candidate_kwh') is None:return None
     arrays=validate_arrays(report['pv_arrays']); geom=geometry_key(arrays); totals=[0.]*len(arrays)
+    temperature_hours = wind_hours = 0
     for h in report['hours']:
+        t, w = h.get("forecast_temperature_c"), h.get("forecast_wind_m_s")
+        has_t = valid(t) and -90 <= t <= 70
+        has_w = valid(w) and 0 <= w <= 100
+        temperature_hours += has_t
+        wind_hours += has_w
+        t, w = (t if has_t else 10), (w if has_w else 1)
         stamp=datetime.fromisoformat(h['hour_end_utc']); a=hourly_poa(h['ghi_wh_m2'],h['dni_wh_m2'],h['dhi_wh_m2'],stamp,lat,lon,arrays); b=hourly_poa(*secondary_components(h['meteoswiss_ghi_wh_m2'],stamp,lat,lon),stamp,lat,lon,arrays)
-        for i,x in enumerate(arrays):totals[i]+=(dc(x['capacity_kwp'],a[i],10,1)+dc(x['capacity_kwp'],b[i],10,1))/2
+        for i,x in enumerate(arrays):totals[i]+=(dc(x['capacity_kwp'],a[i],t,w)+dc(x['capacity_kwp'],b[i],t,w))/2
     f,n,m=factors(history,date.fromisoformat(report['date_local']),geom); corrected=[v*k for v,k in zip(totals,f)]
-    return dict(date=report['date_local'],capture=gate['capture'],base_dc_kwh=round(sum(totals),4),candidate_dc_kwh=round(sum(corrected),4),candidate_kwh=round(.96*sum(corrected),4),array_base_dc_kwh=totals,array_corrected_dc_kwh=corrected,correction_factors=f,training_days=n,validation_days=m,assumed_ambient_c=10,assumed_wind_m_s=1,ac_proxy_efficiency=.96,weather_temperature_forecast_available=False,v2=gate['v2'],v3=gate['v3'],issue_time_verified=gate['issue_time_verified'])
+    return dict(date=report['date_local'],capture=gate['capture'],base_dc_kwh=round(sum(totals),4),candidate_dc_kwh=round(sum(corrected),4),candidate_kwh=round(.96*sum(corrected),4),array_base_dc_kwh=totals,array_corrected_dc_kwh=corrected,correction_factors=f,training_days=n,validation_days=m,assumed_ambient_c=10,assumed_wind_m_s=1,ac_proxy_efficiency=.96,weather_temperature_forecast_available=temperature_hours==len(report["hours"]),forecast_temperature_hours=temperature_hours,forecast_wind_hours=wind_hours,forecast_expected_hours=len(report["hours"]),forecast_weather_source="captured_primary_weather_shared_by_both_radiation_scenarios",model_revision=REVISION,v2=gate['v2'],v3=gate['v3'],issue_time_verified=gate['issue_time_verified'])

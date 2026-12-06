@@ -8,10 +8,10 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.components import websocket_api
 import voluptuous as vol
 from homeassistant.components.panel_custom import async_register_panel
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.core import HomeAssistant, callback
 
-from .const import DOMAIN, ENERGY_FLOW_PANEL_URL_PATH, COMMAND_CENTER_PANEL_URL_PATH, PLATFORMS
+from .const import DOMAIN, ENERGY_FLOW_PANEL_URL_PATH, COMMAND_CENTER_PANEL_URL_PATH, FORECAST_LAB_PANEL_URL_PATH, PLATFORMS
 from .climate_schedule import ClimateScheduleManager
 from .core import AionCore
 from .services import async_setup_services, async_unload_services
@@ -1718,9 +1718,20 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title="AION EMS Zeus",
         sidebar_icon="mdi:lightning-bolt",
-        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-660-heating-active",
+        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-749-forecast-rc4-4",
         config={"version": version, "domain": DOMAIN},
         require_admin=False,
+    )
+
+    await async_register_panel(
+        hass,
+        frontend_url_path=FORECAST_LAB_PANEL_URL_PATH,
+        webcomponent_name="aion-ems-zeus-dashboard",
+        sidebar_title=None,
+        sidebar_icon=None,
+        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-749-forecast-rc4-4",
+        config={"version": version, "domain": DOMAIN, "forecast_lab": True},
+        require_admin=True,
     )
 
     # Dedicated 24-inch command-center panel. It intentionally has no sidebar
@@ -1731,7 +1742,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-command-center",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-660-command-center",
+        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-749-kiosk-rc4-4",
         config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
         require_admin=False,
     )
@@ -1850,8 +1861,25 @@ async def _websocket_forecast_v3_day_data(hass, connection, msg):
     connection.send_result(msg["id"], data)
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/forecast_v3_lab_data"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _websocket_forecast_v3_lab_data(hass, connection, msg):
+    """Read cached display data only; no forecast refresh or archive writes."""
+    core = hass.data.get(DOMAIN, {}).get("core")
+    sensor = getattr(core, "v3_shadow_sensor", None)
+    if sensor is None or not sensor._lab_payload:
+        connection.send_error(msg["id"], "not_ready", "Forecast V3 Lab is not ready")
+        return
+    connection.send_result(msg["id"], sensor._lab_payload)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up AION EMS from a config entry."""
+    from .adaptive_shadow.secure_lifecycle import SecureLifecycle
+    registry = hass.data.setdefault(DOMAIN, {}).setdefault("adaptive_shadow_registry", SecureLifecycle())
+    if registry.contains(entry.entry_id):
+        return False
     core = AionCore(hass, entry)
     await core.async_setup()
 
@@ -1875,6 +1903,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         websocket_api.async_register_command(hass, _websocket_climate_visibility)
         websocket_api.async_register_command(hass, _websocket_set_climate_visibility)
         websocket_api.async_register_command(hass, _websocket_forecast_v3_day_data)
+        websocket_api.async_register_command(hass, _websocket_forecast_v3_lab_data)
         websocket_api.async_register_command(hass, _websocket_save_climate_schedule)
         websocket_api.async_register_command(hass, _websocket_device_energy_attribution)
         websocket_api.async_register_command(hass, _websocket_security_scan)
@@ -1921,6 +1950,58 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         f"{DOMAIN} background warm-up",
         eager_start=False,
     )
+    registry.register(entry.entry_id)
+    from .adaptive_shadow.native_lifecycle import revoke_shadow
+    from .adaptive_shadow.native_authority import configure_native_entry
+
+    from copy import deepcopy
+
+    configured_options = deepcopy(dict(entry.options))
+
+    async def _adaptive_options_changed(_hass, updated_entry):
+        if dict(updated_entry.options) == configured_options:
+            return
+        await revoke_shadow(registry, updated_entry.entry_id)
+        _hass.config_entries.async_schedule_reload(updated_entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(_adaptive_options_changed))
+
+    async def activate_shadow():
+        await configure_native_entry(registry, hass, core, entry)
+        if sensor := getattr(core, "official_forecast_sensor", None):
+            sensor.async_write_ha_state()
+            sensor.schedule_provisional_refresh()
+
+    await activate_shadow()
+    from collections.abc import Mapping
+    from .adaptive_shadow.native_extract import KEY
+    from .adaptive_shadow.native_mapping import pv_reading_issue
+
+    retryable = ("shadow_pv_unavailable", "shadow_pv_invalid_reading")
+    options = configured_options.get(KEY)
+    if (isinstance(options, Mapping) and options.get("provisional_enabled") is True
+            and getattr(core, "shadow_startup_issue", None) in retryable):
+        from homeassistant.helpers.event import async_track_state_change_event
+
+        activation_task = None
+
+        @callback
+        def retry_when_pv_available(event=None):
+            nonlocal activation_task
+            source = options["pv_source"]
+            state = hass.states.get(source) if event is None else event.data.get("new_state")
+            if (pv_reading_issue(state) is not None
+                    or entry.state not in (ConfigEntryState.SETUP_IN_PROGRESS, ConfigEntryState.LOADED)
+                    or dict(entry.options) != configured_options or not registry.contains(entry.entry_id)
+                    or registry.active(entry.entry_id) is not None
+                    or getattr(core, "shadow_startup_issue", None) not in retryable
+                    or (activation_task is not None and not activation_task.done())):
+                return
+            activation_task = entry.async_create_background_task(
+                hass, activate_shadow(), f"{DOMAIN} wait for mapped PV sensor", eager_start=False)
+
+        entry.async_on_unload(async_track_state_change_event(hass, [options["pv_source"]], retry_when_pv_available))
+        retry_when_pv_available()
     return True
 
 
@@ -1929,6 +2010,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if not unload_ok:
         return False
+
+    registry = hass.data.get(DOMAIN, {}).get("adaptive_shadow_registry")
+    if registry is not None:
+        await registry.close(entry.entry_id)
+        if not registry:
+            hass.data[DOMAIN].pop("adaptive_shadow_registry", None)
 
     from .engines.radiation_forward_evidence import async_stop_radiation_evidence
     await async_stop_radiation_evidence(hass, entry)

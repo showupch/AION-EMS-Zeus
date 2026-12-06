@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .measurement_evidence import finite_number, project_completed_measurements
 from .heat_pump_power import choose_circuit_power, is_whole_system_meter
 import math
 
@@ -11,6 +12,9 @@ from .heat_pump_period_windows import completed_period_windows
 from .device_roles import is_consuming_load
 from .period_authority import canonical_period_windows, date_in_period
 from .forecast_v2_baseline import reconciled_hourly_baseline
+from .forecast_v2_guard import condition_fallback
+from .battery_projection import battery_projection_step
+from .forecast_opportunity import positive_window, daylight_condition
 from .device_profiles import get_device_profile
 
 from datetime import datetime, timedelta, timezone
@@ -38,6 +42,8 @@ class HistoricalAnalyticsEngine:
         self.energy_mapping = data_lake.energy_mapping
         self.last = {"status": "Waiting", "summary": "Collecting historical data."}
         self._ha_energy_days: dict[str, dict[str, float]] = {}
+        self._ha_daily_provenance: dict[str, dict[str, Any]] = {}
+        self._comparison_measurements: list[dict[str, Any]] = []
         self._ha_energy_status: dict[str, Any] = {"status": "Not loaded"}
         # Backward-compatible battery diagnostics retained for existing UI consumers.
         self._ha_battery_days: dict[str, dict[str, float]] = {"charge": {}, "discharge": {}}
@@ -144,6 +150,7 @@ class HistoricalAnalyticsEngine:
         entity_ids = sorted({entity_id for values in selected_groups.values() for entity_id in values})
         if not entity_ids:
             self._ha_energy_days = {}
+            self._ha_daily_provenance = {}
             self._ha_energy_status = {"status": "No mapped energy statistic sensors"}
             self._ha_battery_days = {"charge": {}, "discharge": {}}
             self._ha_battery_status = dict(self._ha_energy_status)
@@ -228,8 +235,11 @@ class HistoricalAnalyticsEngine:
             result: dict[str, dict[str, float]] = {key: {} for key in roles}
             skipped_unbased_first_rows: dict[str, list[str]] = {key: [] for key in roles}
             analysis_start_date = analysis_start_local.date()
+            daily_sources: dict[str, dict[str, Any]] = {}
             for key in roles:
                 entity_group = list(selected_groups.get(key) or ([selected[key]] if selected.get(key) else []))
+                accepted_by_day: dict[str, dict[str, int]] = {}
+                invalid_days: set[str] = set()
                 for entity_id in entity_group:
                     parsed_rows: list[tuple[datetime, float]] = []
                     for row in list((raw_history or {}).get(entity_id) or []):
@@ -237,11 +247,15 @@ class HistoricalAnalyticsEngine:
                             continue
                         value = self._ha_stat_number(row.get("change"))
                         stamp = self._ha_stat_datetime(row.get("start"))
-                        if value is None or stamp is None or value < -0.001:
+                        if stamp is None:
                             continue
                         local_stamp = dt_util.as_local(stamp)
                         if local_stamp.date() >= now.date():
                             continue
+                        if value is None or value < 0:
+                            invalid_days.add(local_stamp.date().isoformat())
+                            if value is None or value < -0.001:
+                                continue
                         parsed_rows.append((local_stamp, value))
                     parsed_rows.sort(key=lambda item: item[0])
 
@@ -263,7 +277,19 @@ class HistoricalAnalyticsEngine:
                             f"{entity_id}@{first_unbased_stamp.date().isoformat()}"
                         )
 
+                    source_dates: set[str] = set()
+                    previous_valid_date = None
                     for local_stamp, value in parsed_rows:
+                        local_date = local_stamp.date()
+                        date_key = local_date.isoformat()
+                        if date_key in source_dates:
+                            invalid_days.add(date_key)
+                        source_dates.add(date_key)
+                        adjacent = previous_valid_date == local_date - timedelta(days=1)
+                        # Keep an adjacent baseline for the next bucket even if
+                        # this date is outside the analysis window.
+                        if value >= 0 and local_date.isoformat() not in invalid_days:
+                            previous_valid_date = local_date
                         if first_unbased_stamp is not None and local_stamp == first_unbased_stamp:
                             continue
                         if local_stamp.date() < analysis_start_date:
@@ -271,6 +297,9 @@ class HistoricalAnalyticsEngine:
                             continue
                         day = local_stamp.date().isoformat()
                         result[key][day] = round(result[key].get(day, 0.0) + max(value, 0.0), 4)
+                        if value >= 0 and adjacent:
+                            counts = accepted_by_day.setdefault(day, {})
+                            counts[entity_id] = counts.get(entity_id, 0) + 1
 
                     # Exact equivalent of HA frontend
                     # calculateStatisticSumGrowth(): sum all non-null `change`
@@ -299,7 +328,13 @@ class HistoricalAnalyticsEngine:
                         result[key][today_key] = round(
                             result[key].get(today_key, 0.0) + today_total, 4
                         )
+                for day, counts in accepted_by_day.items():
+                    if day not in invalid_days and counts == dict.fromkeys(entity_group, 1):
+                        daily_sources.setdefault(day, {})[key] = {
+                            "method": "recorder_daily_change", "sources": entity_group,
+                        }
             self._ha_energy_days = result
+            self._ha_daily_provenance = daily_sources
 
             hourly_by_start: dict[str, dict[str, Any]] = {}
             for key, entity_group in timing_selected_groups.items():
@@ -504,6 +539,7 @@ class HistoricalAnalyticsEngine:
             }
         except Exception as err:
             self._ha_energy_days = {}
+            self._ha_daily_provenance = {}
             self._ha_energy_status = {
                 "status": "Home Assistant energy statistics unavailable",
                 "error": f"{type(err).__name__}: {err}",
@@ -516,11 +552,7 @@ class HistoricalAnalyticsEngine:
 
     @staticmethod
     def _ha_stat_number(value: Any) -> float | None:
-        try:
-            number = float(value)
-            return number if number == number else None
-        except (TypeError, ValueError):
-            return None
+        return finite_number(value)
 
     @staticmethod
     def _ha_stat_datetime(value: Any) -> datetime | None:
@@ -681,11 +713,15 @@ class HistoricalAnalyticsEngine:
         all_stat_days = set()
         for values in self._ha_energy_days.values():
             all_stat_days.update(values)
+        recorder_overlays: dict[str, dict[str, Any]] = {}
         for day in all_stat_days:
             row = daily.setdefault(day, {"date": day})
             for energy_key, values in self._ha_energy_days.items():
-                if day not in values:
+                if day not in values or finite_number(values[day]) is None:
                     continue
+                recorder_overlays.setdefault(day, {})[energy_key] = (
+                    getattr(self, "_ha_daily_provenance", {}).get(day, {}).get(energy_key)
+                )
                 # HYBRID + True PV is a strict canonical boundary: the mapped
                 # inverter AC energy statistic may include battery discharge and
                 # must never overwrite solar energy reconstructed from the
@@ -881,6 +917,10 @@ class HistoricalAnalyticsEngine:
         rolling_30_rows = [row for day, row in dated_rows if today_date - timedelta(days=29) <= day <= today_date]
         completed_7_rows = [row for day, row in dated_rows if today_date - timedelta(days=7) <= day < today_date]
         completed_30_rows = [row for day, row in dated_rows if today_date - timedelta(days=30) <= day < today_date]
+        self._comparison_measurements = [
+            project_completed_measurements(row, recorder_overlays.get(day.isoformat(), {}))
+            for day, row in dated_rows if today_date - timedelta(days=45) <= day < today_date
+        ]
         month_rows = [row for day, row in dated_rows if date_in_period(day, "month", today_date)]
         year_rows = [row for day, row in dated_rows if date_in_period(day, "year", today_date)]
         today = self._aggregate([today_row] if today_key in daily else [], "today")
@@ -2868,6 +2908,10 @@ class HistoricalAnalyticsEngine:
             "consistency_rule":"Consistency classifies the completed-day variation in hourly battery/demand overlap coverage; it is not a reliability or availability rating.",
         }
 
+    def completed_comparison_measurements(self) -> list[dict[str, Any]]:
+        """Internal completed history for evidence consumers, separate from energy totals."""
+        return self._comparison_measurements
+
     def summary(self) -> dict[str, Any]:
         return self.last
 
@@ -3267,7 +3311,7 @@ class ForecastEngine:
         live_flows = flow_summary.get("flows", {}) or {}
         soc = live_flows.get("battery_soc_percent")
         if isinstance(soc, dict):
-            soc = soc.get("value") or soc.get("percent")
+            soc = soc.get("value") if soc.get("value") is not None else soc.get("percent")
         soc = self._number(soc, -1)
         home_settings = self.core.registry.data.get("home_settings", {}) if self.core is not None and getattr(self.core, "registry", None) is not None else {}
         battery_profile = home_settings.get("battery_profile") if isinstance(home_settings.get("battery_profile"), dict) else {}
@@ -3373,11 +3417,9 @@ class ForecastEngine:
 
         canonical_today = dict(((analytics_summary.get("periods") or {}).get("today") or {}))
 
-        # v16.0.277 opt-in only. Legacy remains the default and is
-        # restored immediately by selecting legacy in Zeus Forecast.
-        forecast_mode = str(home_settings.get("solar_forecast_engine_mode") or "legacy")
-        if forecast_mode not in ("legacy", "v2"):
-            forecast_mode = "legacy"
+        # Experimental installations default to V2. Retain a deliberate
+        # legacy selection for existing installations and manual rollback.
+        forecast_mode = "legacy" if home_settings.get("solar_forecast_engine_mode") == "legacy" else "v2"
         pv_capacity_kwp = self._number(home_settings.get("pv_capacity_kwp") or home_settings.get("pv_capacity"), 0.0)
         pv_capacity_w = pv_capacity_kwp * 1000.0 if pv_capacity_kwp > 0 else None
 
@@ -3453,6 +3495,11 @@ class ForecastEngine:
             baseline_grid_import = average(grid_import_values)
             baseline_grid_export = average(grid_export_values)
             factor, condition, cloud, weather_forecast_applied = weather_for(dt)
+            if weather_forecast_applied and forecast_granularity == "hourly" and condition == "clear-night":
+                normalized = daylight_condition(condition, independent_daylight_fraction(dt))
+                if normalized != condition:
+                    condition = normalized
+                    factor = self.weather.factor_for(condition, cloud)
             raw_solar = round(max((baseline_solar or 0) * factor, 0), 1) if baseline_solar is not None else None
             learned_factor, calibration_context, contextual_correction_percent, calibration_source = contextual_factor(condition)
             if forecast_mode == "v2":
@@ -3502,20 +3549,15 @@ class ForecastEngine:
                     if weather_forecast_applied and cloud_num is not None:
                         v2_factor = max(0.08, 1.0 - max(0.0, min(100.0, cloud_num)) / 150.0)
                     else:
-                        # A condition-only weather match does not provide a
-                        # measured cloud percentage. Do not reverse-engineer a
-                        # synthetic cloud fraction from Legacy's condition
-                        # factor and then apply a second V2 condition ceiling.
-                        # Retain Legacy for this hour until numeric cloud
-                        # evidence is available. Missing evidence is not zero.
-                        v2_factor = None
+                        # Preserve the reconciled baseline when a known condition
+                        # is available. This is not a synthetic cloud percentage.
+                        v2_factor = condition_fallback(factor, weather_forecast_applied, condition)
                         v2_guard_reasons.append(
-                            "cloud_evidence_missing_legacy_fallback"
-                            if weather_forecast_applied else
+                            "condition_only_reconciled_baseline" if v2_factor is not None else
                             "weather_unavailable_legacy_fallback"
                         )
-                    v2_cloud_factor = round(v2_factor, 4) if v2_factor is not None else None
-                    if v2_factor is not None:
+                    v2_cloud_factor = round(v2_factor, 4) if v2_factor is not None and cloud_num is not None else None
+                    if v2_factor is not None and cloud_num is not None:
                         v2_after_cloud_before_condition_w = round(max(0.0, alternative["equal_day_w"] * v2_factor), 1)
                     # Explicit fog/precipitation conditions provide information
                     # about opacity beyond cloud percentage. Reuse existing
@@ -3675,28 +3717,14 @@ class ForecastEngine:
                     v21_without_legacy_w = legacy_solar
                     v21_diffuse_candidate_w = legacy_solar
             net_w = (adjusted_solar or 0) - (house or 0)
-            charge_w = max(net_w, 0)
-            discharge_w = max(-net_w, 0)
-            if projected_soc is not None:
-                if charge_w > 0:
-                    projected_soc += (min(charge_w, max_charge_power_w) / 1000.0) * charge_efficiency / battery_capacity_kwh * 100
-                elif discharge_w > 0 and projected_soc > reserve_percent:
-                    usable = min(discharge_w, max(0, (projected_soc-reserve_percent)/100*battery_capacity_kwh*1000))
-                    projected_soc -= (min(usable, max_discharge_power_w) / 1000.0) / max(discharge_efficiency, 0.01) / battery_capacity_kwh * 100
-                projected_soc = max(reserve_percent, min(100.0, projected_soc))
-            battery_available_w = 0
-            if projected_soc is not None and projected_soc > reserve_percent + 0.5:
-                battery_available_w = min(discharge_w, max_discharge_power_w)
-
-            # Distinguish gross solar surplus from the energy that the
-            # battery is expected to absorb. Flexible-load planning must rank only
-            # the surplus that remains after house demand and expected charging.
-            expected_battery_charge_w = 0.0
-            if charge_w > 0 and projected_soc is not None and projected_soc < 99.5:
-                expected_battery_charge_w = min(charge_w, max_charge_power_w)
-            flexible_surplus_w = max(charge_w - expected_battery_charge_w, 0.0)
-
-            grid_import = max(discharge_w - battery_available_w, 0)
+            hour_start = dt_util.as_utc(dt)
+            duration = max(0.0, min(1.0, (hour_start + timedelta(hours=1) - dt_util.as_utc(now)).total_seconds() / 3600.0))
+            start_soc = projected_soc
+            projected_soc, expected_battery_charge_w, battery_available_w = battery_projection_step(
+                projected_soc, net_w, duration, battery_capacity_kwh, reserve_percent,
+                max_charge_power_w, max_discharge_power_w, charge_efficiency, discharge_efficiency)
+            flexible_surplus_w = max(net_w - expected_battery_charge_w, 0.0) if duration else 0.0
+            grid_import = max(-net_w - battery_available_w, 0.0) if duration else 0.0
             grid_export = flexible_surplus_w
             hourly.append({
                 "time": dt.replace(minute=0, second=0, microsecond=0).isoformat(),
@@ -3727,7 +3755,7 @@ class ForecastEngine:
                 "calibration_context": calibration_context,
                 "calibration_source": calibration_source,
                 "shadow_calibration_multiplier": learned_factor,
-                "global_adaptive_correction_percent": adaptive.get("applied_correction_percent", 0.0),
+                "global_adaptive_correction_percent": 0.0 if forecast_mode == "v2" else adaptive.get("applied_correction_percent", 0.0),
                 "house_power_w": house,
                 "surplus_power_w": round(max(net_w, 0), 1) if adjusted_solar is not None and house is not None else None,
                 "expected_battery_charge_power_w": round(expected_battery_charge_w, 1),
@@ -3736,7 +3764,9 @@ class ForecastEngine:
                 "grid_export_power_w": round(grid_export, 1),
                 "historical_grid_import_power_w": baseline_grid_import,
                 "historical_grid_export_power_w": baseline_grid_export,
-                "projected_battery_soc_percent": round(projected_soc, 1) if projected_soc is not None else None,
+                "projected_battery_soc_percent": round(projected_soc, 1) if projected_soc is not None and duration else None,
+                "projection_start_soc_percent": start_soc if duration else None,
+                "projection_duration_hours": duration,
                 "weather_factor": round(factor, 3),
                 "condition": condition,
                 "cloud_coverage": cloud,
@@ -3788,6 +3818,19 @@ class ForecastEngine:
 
         rolling_24_end = dt_util.as_local(dt_util.as_utc(now) + timedelta(hours=24))
         rolling_48_end = dt_util.as_local(dt_util.as_utc(now) + timedelta(hours=48))
+        def soc_at(end):
+            rows = rows_overlapping(now, end)
+            if not rows:
+                return None
+            row = rows[-1]
+            start = row.get("projection_start_soc_percent")
+            finish = row.get("projected_battery_soc_percent")
+            if start is None or finish is None:
+                return None
+            interval_start = max(dt_util.as_utc(now), dt_util.as_utc(row_local_time(row)))
+            fraction = min(1.0, max(0.0, (dt_util.as_utc(end) - interval_start).total_seconds() / 3600 / row["projection_duration_hours"]))
+            return round(start + (finish - start) * fraction, 1)
+
         today_rows = rows_overlapping(now, rolling_24_end)
         tomorrow_rows = rows_overlapping(rolling_24_end, rolling_48_end)
         raw_today_solar = energy_between(now, rolling_24_end, "raw_solar_power_w")
@@ -4423,7 +4466,7 @@ class ForecastEngine:
             }
             if forecast_mode == "v2" and candidate_hours_complete:
                 total = 0.0
-                valid = True
+                v3_cloud_evidence_valid = True
                 v3_hours = []
                 for hour in candidate_rows:
                     try:
@@ -4447,9 +4490,9 @@ class ForecastEngine:
                                          "v2_reference_w": round(final, 3)})
                         v3["hours_evaluated"] += 1
                     except (ValueError, TypeError, OverflowError):
-                        valid = False
+                        v3_cloud_evidence_valid = False
                         break
-                if valid and v3["hours_evaluated"] == len(candidate_rows):
+                if v3_cloud_evidence_valid and v3["hours_evaluated"] == len(candidate_rows):
                     v3["candidate_kwh"] = round(total, 3)
                     v3["delta_kwh"] = round(total - float(path_audit["v2_kwh"]), 3)
                     v3["status"] = "candidate_available"
@@ -4543,7 +4586,7 @@ class ForecastEngine:
                     if combined_complete else None
                 ),
                 "historical_baseline_method": "canonical_energy_reconciled_recent_p80_hourly_envelope",
-                "cloud_attenuation_method": "numeric_cloud_150_with_adverse_weather_without_legacy_relative_ceilings",
+                "cloud_attenuation_method": "numeric_cloud_150_or_known_condition_on_reconciled_baseline",
                 "site_bias_multiplier": 1.0,
                 "bias_calibration_status": "disabled_pending_verified_out_of_sample_evidence",
                 "historical_days_minimum": min(
@@ -4558,7 +4601,7 @@ class ForecastEngine:
                     bool(h.get("weather_forecast_applied")) and h.get("cloud_coverage") is not None
                     for h in candidate_rows
                 ),
-                "warning": ("No matched weather for the target day: the legacy number is a historical fallback, not a reliable weather-adjusted forecast. Do not use for automated planning without review." if matched_candidate_weather == 0 else "V2 is unvalidated; heavy-cloud guard limits upward divergence from Legacy. Explicit opt-in only."),
+                "warning": ("No matched weather for the target day: the legacy number is a historical fallback, not a reliable weather-adjusted forecast. Do not use for automated planning without review." if matched_candidate_weather == 0 else "V2 is unvalidated; known conditions use the reconciled baseline when numeric cloud is missing. Explicit opt-in only."),
                 "production_applied": False,
                 "control_permission": False,
             }
@@ -4720,8 +4763,8 @@ class ForecastEngine:
                     "weather_granularity": forecast_granularity if weather_applied else None,
                     "weather_hour_count": sum(1 for r in rows if r.get("weather_forecast_applied")),
                     "average_weather_factor": round(sum(float(r.get("weather_factor") or 1.0) for r in rows if r.get("weather_forecast_applied")) / max(1, sum(1 for r in rows if r.get("weather_forecast_applied"))), 3) if weather_applied else None,
-                    "calibration_source": "contextual" if any(r.get("calibration_source") == "weather_context" for r in rows) else "global",
-                    "global_calibration_percent": adaptive.get("applied_correction_percent"),
+                    "calibration_source": "v2_unverified_calibration_disabled" if forecast_mode == "v2" else "contextual" if any(r.get("calibration_source") == "weather_context" for r in rows) else "global",
+                    "global_calibration_percent": 0.0 if forecast_mode == "v2" else adaptive.get("applied_correction_percent"),
                     "hourly_sampled_count": sum(1 for r in rows if r.get("baseline_solar_power_w") is not None),
                     "historical_completed_day_median_kwh": measured_solar_baseline,
                     "daylight_baseline_hours": len(daylight_rows) if daylight_available else None,
@@ -4735,8 +4778,9 @@ class ForecastEngine:
                     "daylight_astronomy_available": sunrise_utc is not None and sunset_utc is not None,
                     "effective_weather_energy_ratio": round(raw_trace / baseline_trace, 3) if baseline_trace > 0 else None,
                     "weather_energy_change_kwh": round(raw_trace - baseline_trace, 2),
-                    "hourly_calibration_change_kwh": round(calibrated_trace - raw_trace, 2),
-                    "calibration_scope": "Hourly model; not necessarily the same horizon as day-ahead comparisons",
+                    "hourly_calibration_change_kwh": 0.0 if forecast_mode == "v2" else round(calibrated_trace - raw_trace, 2),
+                    "v2_model_change_from_weather_adjusted_raw_kwh": round(calibrated_trace - raw_trace, 2) if forecast_mode == "v2" else None,
+                    "calibration_scope": "Learned calibration disabled for V2; model changes reported separately." if forecast_mode == "v2" else "Hourly model; not necessarily the same horizon as day-ahead comparisons",
 
                     "evidence_method": evidence_method,
                     "pv_array_capacity_kwp": None,
@@ -4784,7 +4828,7 @@ class ForecastEngine:
         confidence = min(100, history_confidence + weather_bonus + live_bonus)
         confidence_label = "High" if confidence >= 80 else "Medium" if confidence >= 55 else "Low"
         base_method = "weather_adjusted_rolling_profile" if forecast_weather_hours >= 4 else "rolling_historical_profile"
-        method = f"adaptive_{base_method}" if adaptive.get("applied") else base_method
+        method = f"adaptive_{base_method}" if adaptive.get("applied") and forecast_mode != "v2" else base_method
 
         # v14.8.10.3 Forecast Intelligence: distinguish model coverage from
         # measured forward trust. Coverage says how much evidence the model has;
@@ -4892,6 +4936,8 @@ class ForecastEngine:
             energy_kwh = sum(float(r.get("flexible_surplus_power_w") or 0.0) for r in pair) / 1000.0
             gross_avg_surplus = sum(float(r.get("surplus_power_w") or 0.0) for r in pair) / 2.0
             battery_avg = sum(float(r.get("expected_battery_charge_power_w") or 0.0) for r in pair) / 2.0
+            if not positive_window(avg_surplus, energy_kwh):
+                continue
             candidate_windows.append({
                 "start": start_time.isoformat(),
                 "end": dt_util.as_local(start_utc + timedelta(hours=2)).isoformat(),
@@ -4932,11 +4978,15 @@ class ForecastEngine:
             default=None,
         )
 
+        if peak_surplus_row and not float(peak_surplus_row.get("flexible_surplus_power_w") or 0.0) > 0:
+            peak_surplus_row = None
+
         soc_rows = [
             row for row in next24_rows
             if row.get("projected_battery_soc_percent") is not None
         ]
         soc_values = [float(row.get("projected_battery_soc_percent")) for row in soc_rows]
+        soc_extrema = ([soc] + soc_values[:-1] + [soc_at(rolling_24_end)]) if soc_values else []
         battery_peak_row = max(
             soc_rows,
             key=lambda row: float(row.get("projected_battery_soc_percent") or 0.0),
@@ -4953,9 +5003,9 @@ class ForecastEngine:
         battery_plan = {
             "available": bool(soc_rows),
             "start_soc_percent": round(soc, 1) if 0 <= soc <= 100 else None,
-            "end_24h_soc_percent": round(soc_values[-1], 1) if soc_values else None,
-            "minimum_24h_soc_percent": round(min(soc_values), 1) if soc_values else None,
-            "maximum_24h_soc_percent": round(max(soc_values), 1) if soc_values else None,
+            "end_24h_soc_percent": soc_at(rolling_24_end),
+            "minimum_24h_soc_percent": round(min(soc_extrema), 1) if soc_extrema else None,
+            "maximum_24h_soc_percent": round(max(soc_extrema), 1) if soc_extrema else None,
             "peak_time": (
                 row_local_time(battery_peak_row).isoformat()
                 if battery_peak_row and row_local_time(battery_peak_row) is not None
@@ -5036,7 +5086,8 @@ class ForecastEngine:
                         "required_energy_kwh": required_energy_kwh,
                     }
             if best_fit is None:
-                continue
+                best_fit = {"fit_score": 0.0, "required_energy_kwh": required_energy_kwh,
+                            "expected_surplus_power_w": 0, "expected_surplus_energy_kwh": 0}
             fit_percent = round(min(100.0, best_fit["fit_score"] * 100.0))
             status = "Good fit" if fit_percent >= 90 else "Partial fit" if fit_percent >= 50 else "Wait"
             flexible_load_windows.append({
@@ -5151,17 +5202,18 @@ class ForecastEngine:
             if row.get("calibration_source") == "weather_context":
                 context_corrected_hours += 1
         contextual_calibration = {
-            "status": "Active" if context_corrected_hours else "Collecting" if not adaptive.get("contextual_learning_ready") else "Ready · no matching weather hours",
+            "status": "Disabled for V2" if forecast_mode == "v2" else "Active" if context_corrected_hours else "Collecting" if not adaptive.get("contextual_learning_ready") else "Ready · no matching weather hours",
             "active_next_24h_hours": context_corrected_hours,
             "next_24h_context_hours": context_counts,
             "patterns": contextual_patterns,
-            "fallback": "global adaptive correction",
+            "fallback": "disabled for V2" if forecast_mode == "v2" else "global adaptive correction",
             "method": "Weather-group calibration uses completed pre-day forecast-vs-actual evidence only.",
             "guardrail_percent": 12.5,
         }
 
         self.last = {
             "status": "Ready" if production_history_ready else "Waiting",
+            "forecast_engine_mode": forecast_mode,
             "method": method,
             "confidence": confidence,
             "confidence_label": confidence_label,
@@ -5184,7 +5236,7 @@ class ForecastEngine:
             "raw_expected_solar_following_24h_kwh": raw_tomorrow_solar,
             "expected_solar_next_24h_kwh": today_solar,
             "expected_solar_following_24h_kwh": tomorrow_solar,
-            "adaptive_correction": adaptive,
+            "adaptive_correction": ({**adaptive, "applied": False, "applied_correction_percent": 0.0, "correction_factor": 1.0, "automatic_correction_applied": False, "status": "Disabled for V2", "reason": "Historical learning recommendations are retained but not applied to V2 pending authoritative forward validation."} if forecast_mode == "v2" else adaptive),
             "contextual_calibration": contextual_calibration,
             "expected_consumption_next_24h_kwh": today_load,
             "expected_consumption_following_24h_kwh": tomorrow_load,
@@ -5192,8 +5244,8 @@ class ForecastEngine:
             "expected_grid_import_following_24h_kwh": tomorrow_import,
             "expected_grid_export_next_24h_kwh": today_export,
             "expected_grid_export_following_24h_kwh": tomorrow_export,
-            "projected_battery_soc_24h_percent": today_rows[-1].get("projected_battery_soc_percent") if today_rows else None,
-            "projected_battery_soc_48h_percent": tomorrow_rows[-1].get("projected_battery_soc_percent") if tomorrow_rows else None,
+            "projected_battery_soc_24h_percent": soc_at(rolling_24_end),
+            "projected_battery_soc_48h_percent": soc_at(rolling_48_end),
             "rolling_horizon": True,
             "rolling_horizon_started_at": now.isoformat(),
             "daily_forecast": daily_forecast,
@@ -5226,7 +5278,7 @@ class ForecastEngine:
 class OptimizerEngine:
     """Generate transparent, recommendation-only energy and cost advice."""
 
-    FLEXIBLE_TYPES = {"ev_charger", "water_heater", "heat_pump", "dishwasher", "washing_machine", "dryer", "pool_pump", "smart_plug", "custom"}
+    FLEXIBLE_TYPES = {"ev_charger", "water_heater", "heat_pump", "dishwasher", "washing_machine", "dryer", "pool_pump", "smart_plug"}
 
     def __init__(self, hass, event_bus, registry, energy_flow, forecast) -> None:
         self.hass = hass
@@ -5257,7 +5309,7 @@ class OptimizerEngine:
         export_tariff = self._number(tariff.get("export_tariff"), 0.0)
         currency = str(tariff.get("currency") or "CHF")
         devices = [d for d in self.registry.data.get("devices", []) if d.get("enabled", True)]
-        candidates = [d for d in devices if d.get("type", "custom") in self.FLEXIBLE_TYPES]
+        candidates = [d for d in devices if SchedulerEngine._is_flexible_load(d)[0]]
         recommendations=[]
         for device in sorted(candidates, key=lambda d: self._number(d.get("priority"), 50), reverse=True):
             power_entity=device.get("power_entity")

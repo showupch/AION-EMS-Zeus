@@ -89,8 +89,10 @@ def measured_arrays(observation):
     return indexed
 
 
-def secondary_weather_hours(rows, start, end):
+def secondary_weather_hours(rows, start, end, units=None):
     """Normalize the existing MeteoSwiss hourly mean, which is end-stamped."""
+    from .v3_physical_weather import normalize
+    units = units or {}
     normalized = []
     for row in rows if isinstance(rows, list) else []:
         try:
@@ -101,6 +103,8 @@ def secondary_weather_hours(rows, start, end):
             normalized.append({
                 "hour_end_utc": stamp.isoformat(),
                 "ghi_wh_m2": energy(row.get("global_radiation")),
+                "temperature_c": normalize("temperature", row.get("temperature"), units.get("temperature_unit")),
+                "wind_m_s": normalize("wind_speed", row.get("wind_speed"), units.get("wind_speed_unit")),
             })
     return normalized
 
@@ -203,6 +207,8 @@ def render_day_export(day, zone, start, end, captured, forecast, archived,
             # Existing radiation keys describe the Open-Meteo forecast capture.
             **{field: energy(model.get(field)) for field in RADIATION_FIELDS},
             "meteoswiss_ghi_wh_m2": energy(provider.get("ghi_wh_m2")),
+            "forecast_temperature_c": provider.get("temperature_c"),
+            "forecast_wind_m_s": provider.get("wind_m_s"),
             "arrays": array_hours,
         })
 

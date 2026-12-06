@@ -24,7 +24,7 @@ def secondary_components(ghi, end, latitude, longitude):
     direct = min(ghi*(1-max(0.,min(1.,fraction))), 1367*cz)
     return ghi, direct/cz, ghi-direct
 
-def evaluate(report, latitude, longitude):
+def evaluate(report, latitude, longitude, *, require_v2=True):
     day=date.fromisoformat(report['date_local']); zone=ZoneInfo(report['timezone'])
     start=datetime.combine(day,time.min,zone).astimezone(timezone.utc)
     end=datetime.combine(day+timedelta(days=1),time.min,zone).astimezone(timezone.utc)
@@ -34,12 +34,13 @@ def evaluate(report, latitude, longitude):
         if not (capture.utcoffset() is not None and capture<start): raise ValueError("invalid evidence")
         secondary = datetime.fromisoformat(report['secondary_weather_captured_at_utc'])
         if not (secondary.utcoffset() is not None and capture <= secondary < start): raise ValueError('invalid secondary capture')
-        if not (report['forecast_basis']=='pre_day_capture' and report['forecast_capture_kind']=='paired'): raise ValueError("invalid evidence")
+        if not (report['forecast_basis']=='pre_day_capture' and report['forecast_capture_kind'] in (('paired',) if require_v2 else ('paired', 'v3_only'))): raise ValueError("invalid evidence")
         if not (report['model_revision']=='v3-isotropic-hourly-1'): raise ValueError("invalid evidence")
         hours=report['hours']; expected=[start+timedelta(hours=i+1) for i in range(int((end-start).total_seconds()/3600))]
         stamps=[datetime.fromisoformat(h['hour_end_utc']) for h in hours]
         if not (stamps==expected): raise ValueError("invalid evidence")
         def valid(v): return type(v) in (int,float) and math.isfinite(v) and v>=0
+        if require_v2 and not valid(report.get('forecast_v2_kwh')): raise ValueError('invalid V2 reference')
         arrays=report['pv_arrays']
         if not (arrays and all(valid(a['capacity_kwp']) and valid(a['tilt_deg']) and a['tilt_deg']<=90 for a in arrays)): raise ValueError("invalid evidence")
         arrays=validate_arrays(arrays)
