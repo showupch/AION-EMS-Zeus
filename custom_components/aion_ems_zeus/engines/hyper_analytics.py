@@ -237,17 +237,19 @@ class HyperAnalyticsEngine:
                 "severity": "attention" if weekly_change > 0 else "positive",
             })
 
-        import_tariff = self._num(finance.get("import_tariff") or finance.get("tariffs", {}).get("import"), 0.0)
-        export_tariff = self._num(finance.get("export_tariff") or finance.get("tariffs", {}).get("export"), 0.0)
+        from ..finance_evidence import fixed_projection_rates
+
+        import_tariff, export_tariff = fixed_projection_rates(finance)
         flexible_export = max(avg_recent_export * 0.30, 0)
         annual_shift_kwh = flexible_export * 365
-        annual_value = annual_shift_kwh * max(import_tariff - export_tariff, 0)
+        annual_value = annual_shift_kwh * (import_tariff - export_tariff) if None not in (import_tariff, export_tariff) else None
         opportunities: list[dict[str, Any]] = []
         if avg_recent_export > 0.5:
             opportunities.append({
                 "title": "Use more midday solar locally",
                 "detail": f"You export about {avg_recent_export:.2f} kWh per day. Shifting 30% into flexible loads could use {flexible_export:.2f} kWh/day locally.",
-                "estimated_annual_value": round(annual_value, 2),
+                "estimated_annual_value": round(annual_value, 2) if annual_value is not None else None,
+                "valuation_basis": "Annualized fixed-rate scenario",
                 "confidence": min(95, 45 + len(recent)),
             })
         best_window = forecast.get("best_surplus_window") or {}
@@ -264,7 +266,8 @@ class HyperAnalyticsEngine:
             opportunities.append({
                 "title": "Investigate always-on consumption",
                 "detail": f"A 10% reduction of the {baseload:.0f} W base load would save about {reduction:.0f} kWh/year.",
-                "estimated_annual_value": round(reduction * import_tariff, 2),
+                "estimated_annual_value": round(reduction * import_tariff, 2) if import_tariff is not None else None,
+                "valuation_basis": "Annualized scenario assuming displaced grid purchases",
                 "confidence": min(90, 40 + len(rows)),
             })
 

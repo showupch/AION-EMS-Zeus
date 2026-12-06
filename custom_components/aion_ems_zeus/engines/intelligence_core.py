@@ -9,6 +9,7 @@ import math
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 from ..flow_access import flow_soc, flow_w
@@ -396,9 +397,6 @@ class PredictiveBatteryOptimizer:
         learned_home = self._num(self.learning.summary().get("average_day", {}).get("home_kwh"), 0)
         config = self._battery_config()
         tariffs = {} if self.registry is None else self.registry.data.get("sources", {}).get("tariffs", {})
-        tariff_enabled = bool(tariffs.get("enabled"))
-        import_rate = self._num(tariffs.get("import_tariff"), 0)
-        export_rate = self._num(tariffs.get("export_tariff"), 0)
         currency = str(tariffs.get("currency") or "CHF").upper()[:4]
         scheduled_load = self._scheduled_load_by_hour()
 
@@ -573,7 +571,7 @@ class PredictiveBatteryOptimizer:
             "safety": "Recommendation only. No battery or inverter command is sent.",
         }
 
-        estimated_saving = avoided_import_kwh * import_rate - avoided_import_kwh * export_rate if tariff_enabled else None
+        # A discharge projection does not establish charge origin, cost, or losses.
         cycle_throughput = sum(abs(self._num(x.get("recommended_battery_power_w"))) for x in timeline) / 1000
         equivalent_cycles = cycle_throughput / max(2 * capacity, .01)
         confidence_score = int(max(20, min(96, confidence * .72 + (20 if config["configured"] else 8) + (8 if learned_home else 0))))
@@ -615,8 +613,8 @@ class PredictiveBatteryOptimizer:
             "scheduled_load_energy_kwh": round(sum(self._num(x.get("expected_energy_kwh")) for x in (self.scheduler.summary().get("schedule", []) if self.scheduler else [])), 3),
             "estimated_avoided_import_kwh": round(avoided_import_kwh, 3),
             "estimated_unstored_surplus_kwh": round(missed_export_kwh, 3),
-            "estimated_saving": round(estimated_saving, 3) if estimated_saving is not None else None,
-            "currency": currency, "tariff_aware": tariff_enabled,
+            "estimated_saving": None,
+            "currency": currency, "tariff_aware": False,
             "estimated_equivalent_cycles": round(equivalent_cycles, 3),
             "battery_config": config,
             "tomorrow_plan": tomorrow_plan,
@@ -649,8 +647,8 @@ class PredictiveBatteryOptimizer:
                 "configuration_blockers": config.get("configuration_blockers") or [],
                 "configuration_policy": config.get("configuration_policy"),
                 "modeled_avoidable_import_kwh": round(avoided_import_kwh, 3),
-                "potential_saving": round(estimated_saving, 3) if estimated_saving is not None else None,
-                "currency": currency if estimated_saving is not None else None,
+                "potential_saving": None,
+                "currency": None,
                 "optimizer_confidence_percent": confidence_score,
                 "forecast_source_key": hourly_source,
                 "forecast_available_rows": len(forecast_rows),
@@ -775,9 +773,13 @@ class ConversationalZeusAssistant:
     @staticmethod
     def _money(value: Any, currency: str) -> str:
         try:
-            return f"{currency} {float(value):.2f}"
-        except (TypeError, ValueError):
+            raw = Decimal(str(value))
+            rounded = raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        except (TypeError, ValueError, InvalidOperation):
             return "not available yet"
+        if not rounded.is_finite():
+            return "not available yet"
+        return f"{currency} {abs(rounded) if not rounded else rounded:.2f}"
 
     def _flexible_load_answer(self, *, best_window: str, scheduled_count: int, solar: float, home: float, imp: float, exp: float, soc: float, battery_status: str, battery_status_w: float) -> str:
         """Explain a flexible-load recommendation from the same live context shown by Copilot."""
@@ -796,42 +798,32 @@ class ConversationalZeusAssistant:
                      if scheduled_count else "No other advised scheduled load is currently competing for that window.")
         return f"The suggested timing is {best_window}; its suitability must be verified against forecast and device requirements. {flow} {battery}. {scheduler}"
 
-    def _period_answer(self, name: str, period: dict[str, Any], fin: dict[str, Any], currency: str) -> str:
-        """Summarize a canonical calendar period without creating a second accounting path."""
-        if not isinstance(period, dict) or int(self._num(period.get("day_count"), 0)) <= 0:
-            return f"Zeus does not yet have measured {name} period data available."
-        house = max(0.0, self._num(period.get("house_energy_kwh")))
-        solar = max(0.0, self._num(period.get("solar_energy_kwh")))
-        imp = max(0.0, self._num(period.get("grid_import_energy_kwh")))
-        exp = max(0.0, self._num(period.get("grid_export_energy_kwh")))
-        batt = max(0.0, self._num(period.get("battery_discharge_energy_kwh")))
-        direct = max(0.0, self._num(period.get("direct_solar_consumption_kwh")))
-        import_rate = max(0.0, self._num(fin.get("import_tariff")))
-        export_rate = max(0.0, self._num(fin.get("export_tariff")))
-        direct = min(direct, house)
-        local_home = max(0.0, house - imp)
-        batt_home = min(batt, max(0.0, local_home - direct))
-        grid_cost = imp * import_rate
-        export_value = exp * export_rate
-        avoided = (direct + batt_home) * import_rate
-        benefit = avoided + export_value - grid_cost
-        return (f"{name.title()} uses the canonical Zeus calendar period: home consumption {house:.2f} kWh, "
-                f"solar production {solar:.2f} kWh, grid import {imp:.2f} kWh and export {exp:.2f} kWh. "
-                f"Direct solar to home is {direct:.2f} kWh and measured battery support is {batt_home:.2f} kWh. "
-                f"At the configured tariffs, grid energy cost is {self._money(grid_cost, currency)}, export value is "
-                f"{self._money(export_value, currency)}, and the energy benefit before any period-specific standing-charge treatment is "
-                f"{self._money(benefit, currency)}.")
+    def _period_answer(self, name: str, fin: dict[str, Any], currency: str) -> str:
+        """Reuse the qualified finance amounts for the requested calendar period."""
+        values = fin.get("finance_period_values", {}).get(name, {})
+        expenditure = values.get("net_grid_energy_expenditure")
+        covered = values.get("covered_net_grid_energy_expenditure")
+        if expenditure is not None:
+            grid = f"Grid energy expenditure is {self._money(expenditure, currency)}."
+        elif covered is not None:
+            grid = f"Covered grid energy expenditure is {self._money(covered, currency)}."
+        else:
+            grid = "Grid energy expenditure is unavailable."
+        return (
+            f"This {name} grid energy cost is {self._money(values.get('grid_cost'), currency)}, "
+            f"and export revenue is {self._money(values.get('export_revenue'), currency)}. {grid} "
+            f"Net savings are {self._money(values.get('net_benefit'), currency)}. "
+            "Historical results depend on matched measurement and tariff coverage."
+        )
 
-    def _period_battery_answer(self, name: str, period: dict[str, Any], fin: dict[str, Any], currency: str) -> str:
-        if not isinstance(period, dict) or int(self._num(period.get("day_count"), 0)) <= 0:
-            return f"Zeus does not yet have measured {name} battery history available."
-        house = max(0.0, self._num(period.get("house_energy_kwh")))
-        imp = max(0.0, self._num(period.get("grid_import_energy_kwh")))
-        direct = max(0.0, self._num(period.get("direct_solar_consumption_kwh")))
-        discharge = max(0.0, self._num(period.get("battery_discharge_energy_kwh")))
-        support = min(discharge, max(0.0, max(0.0, house - imp) - min(direct, house)))
-        value = support * max(0.0, self._num(fin.get("import_tariff")))
-        return f"For {name}, measured battery discharge is {discharge:.2f} kWh; up to {support:.2f} kWh supported home demand, worth {self._money(value, currency)} in avoided grid purchases at the configured import tariff."
+    def _period_battery_answer(self, name: str, fin: dict[str, Any], currency: str) -> str:
+        values = fin.get("finance_period_values", {}).get(name, {})
+        full = values.get("battery_support_value")
+        covered = values.get("covered_battery_support_value")
+        gross = (f"Partial coverage for {name}: {self._money(covered, currency)} gross battery avoided import value."
+                 if full is None and covered is not None else
+                 f"This {name} gross battery avoided import value is {self._money(full, currency)}.")
+        return gross + " Net battery savings require charge origin, charging cost and loss evidence."
 
     def _confidence_note(self, accounting_conf: dict[str, Any], period: str | None = None) -> str:
         """Return a compact evidence note from the canonical Accounting Confidence layer."""
@@ -974,9 +966,6 @@ class ConversationalZeusAssistant:
         periods = hist.get("periods") if isinstance(hist.get("periods"), dict) else {}
         today = periods.get("today") if isinstance(periods.get("today"), dict) else (hist.get("today") if isinstance(hist.get("today"), dict) else {})
         yesterday = periods.get("yesterday") if isinstance(periods.get("yesterday"), dict) else (hist.get("yesterday") if isinstance(hist.get("yesterday"), dict) else {})
-        week = periods.get("week") if isinstance(periods.get("week"), dict) else {}
-        month = periods.get("month") if isinstance(periods.get("month"), dict) else {}
-        year = periods.get("year") if isinstance(periods.get("year"), dict) else {}
         net_benefit = fin.get("net_benefit_today", fin.get("net_benefit"))
         battery_answer = batt.get("summary") or batt.get("reason") or "The battery strategy is still being calculated."
         import_answer = (f"The home is importing about {imp:.0f} W because demand ({home:.0f} W) is above the energy currently supplied by solar and battery."
@@ -1035,12 +1024,12 @@ class ConversationalZeusAssistant:
                 "No active local generation source is currently measured. Zeus will preserve Solar, Wind and Generator separately when configured."
             ),"source":"Canonical Multi-source Energy Flow","confidence":92},
             {"id":"cost","question":"How much did energy save today?","answer":f"Today’s calculated net energy benefit is {self._money(net_benefit,currency)}. Open Finance for the import cost, export revenue and solar value breakdown.","source":"Finance Engine","confidence":int(self._num(fin.get("confidence_percent"),60))},
-            {"id":"period_week","question":"How am I doing this week?","answer":self._period_answer("this week", week, fin, currency),"source":"Canonical Week + Finance Tariffs","confidence":int(self._num(accounting_conf.get('percent'),80))},
-            {"id":"period_month","question":"How am I doing this month?","answer":self._period_answer("this month", month, fin, currency),"source":"Canonical Month + Finance Tariffs","confidence":int(self._num(accounting_conf.get('percent'),80))},
-            {"id":"period_year","question":"How am I doing this year?","answer":self._period_answer("this year", year, fin, currency),"source":"Canonical Year + Finance Tariffs","confidence":int(self._num(accounting_conf.get('percent'),80))},
-            {"id":"battery_week","question":"How much did the battery save me this week?","answer":self._period_battery_answer("this week", week, fin, currency),"source":"Canonical Week Battery + Finance Tariff","confidence":int(self._num(accounting_conf.get('percent'),80))},
-            {"id":"battery_month","question":"How much did the battery save me this month?","answer":self._period_battery_answer("this month", month, fin, currency),"source":"Canonical Month Battery + Finance Tariff","confidence":int(self._num(accounting_conf.get('percent'),80))},
-            {"id":"grid_month","question":"Why is my grid cost high this month?","answer":self._period_answer("this month", month, fin, currency) + " Higher grid cost follows measured import volume and the configured import tariff; Copilot does not invent a separate cost total.","source":"Canonical Month + Finance Tariffs","confidence":int(self._num(accounting_conf.get('percent'),80))},
+            {"id":"period_week","question":"How am I doing this week?","answer":self._period_answer("week", fin, currency),"source":"Canonical Week + Finance Tariffs","confidence":int(self._num(accounting_conf.get('percent'),80))},
+            {"id":"period_month","question":"How am I doing this month?","answer":self._period_answer("month", fin, currency),"source":"Canonical Month + Finance Tariffs","confidence":int(self._num(accounting_conf.get('percent'),80))},
+            {"id":"period_year","question":"How am I doing this year?","answer":self._period_answer("year", fin, currency),"source":"Canonical Year + Finance Tariffs","confidence":int(self._num(accounting_conf.get('percent'),80))},
+            {"id":"battery_week","question":"How much did the battery save me this week?","answer":self._period_battery_answer("week", fin, currency),"source":"Canonical Week Battery + Finance Tariff","confidence":int(self._num(accounting_conf.get('percent'),80))},
+            {"id":"battery_month","question":"How much did the battery save me this month?","answer":self._period_battery_answer("month", fin, currency),"source":"Canonical Month Battery + Finance Tariff","confidence":int(self._num(accounting_conf.get('percent'),80))},
+            {"id":"grid_month","question":"Why is my grid cost high this month?","answer":self._period_answer("month", fin, currency) + " Grid cost depends on import volume and the rate in effect when energy was imported.","source":"Canonical Month + Finance Tariffs","confidence":int(self._num(accounting_conf.get('percent'),80))},
             {"id":"yesterday","question":"Why was grid import high yesterday?","answer":self._historical_grid_import_answer(yesterday, learn),"source":"Measured History + Seasonal Learning","confidence":self._historical_grid_import_confidence(yesterday, learn)},
             {"id":"learning","question":"What has Zeus learned about my home?","answer":f"Learning confidence is {learn.get('confidence_percent',0)}%. Zeus has {learn.get('seasonal_history_months',0)} monthly seasonal profile(s) and uses weekday, monthly and seasonal demand patterns for recommendations.","source":"Long-Term Learning","confidence":int(self._num(learn.get("confidence_percent"),45))},
             {"id":"devices","question":"Which devices can Zeus consider?","answer":("Registered enabled devices include: " + ", ".join(device_names) + "." if device_names else "No enabled controllable-load records are currently available in the Zeus registry."),"source":"Device Registry","confidence":95},
