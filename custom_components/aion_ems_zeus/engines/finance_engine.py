@@ -384,7 +384,7 @@ class FinanceEngine:
             export_depreciation = None
         if export_depreciation is not None and (not finite_number(export_depreciation) == export_depreciation or export_depreciation < 0):
             export_depreciation = None
-        standing = self._num(cfg.get("standing_charge"))
+        standing = energy_value(cfg.get("standing_charge"))
         configured_import_rate = finite_number(cfg.get("import_tariff"))
         active_import_rate = configured_import_rate
         active_tariff_name = "Fixed"
@@ -462,6 +462,14 @@ class FinanceEngine:
                 qualified_today, configured_import_rate, configured_export_rate,
                 energy_value(cfg.get("standing_charge")),
             )}
+        if enabled and tariff_mode == "time_of_use":
+            today_values = reconciled_periods["today"]
+            today_values["standing_cost"] = standing
+            expenditure = today_values.get("net_grid_energy_expenditure")
+            today_values["net_grid_cashflow"] = (
+                round(-expenditure - standing, 4)
+                if expenditure is not None and standing is not None else None
+            )
         if not enabled:
             reconciled_periods = {name: {"pricing_basis": "tariff_not_configured"}
                                   for name in reconciled_periods}

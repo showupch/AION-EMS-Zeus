@@ -2174,8 +2174,11 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const money=value=>this.money(value,finance.currency);
     const reasons=Object.entries(practical.rejected_days_by_reason||{}).map(([key,count])=>
       `${key.replaceAll('_',' ')}: ${count} ${count===1?'day':'days'}`).join(' · ');
-    const financeReasons=Object.entries(finance.finance_period_values||{}).map(([period,values])=>
-      [this.periodLabel(period),values.solar_value_reason,values.battery_value_reason,values.net_benefit_reason].filter(Boolean).join(' · '));
+    const financeReasons=Object.entries(finance.finance_period_values||{}).map(([period,values])=>{
+      const solarOutcomes=period==='today'?Object.entries(values.solar_interval_outcomes||{}).map(([reason,count])=>
+        `${reason.replaceAll('_',' ')}: ${count} h`).join(' · '):'';
+      return [this.periodLabel(period),values.solar_value_reason,solarOutcomes,values.battery_value_reason,values.net_benefit_reason].filter(Boolean).join(' · ');
+    });
     const monthly=Object.entries(this._monthlyThermalFinance||{}).flatMap(([circuit,entry])=>[
       entry.error?`${circuit}: ${entry.error}`:'',
       ...(entry.data?.rows||[]).filter(row=>!row.future&&(row.cost_status||row.priced_grid_kwh!=null)).map(row=>
@@ -5184,7 +5187,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
   commandCenterPage(){
     const n=(v,d=0)=>{const x=Number(v);return Number.isFinite(x)?x:d;};
     const today=this.periodData('today')||{}, quality=this.s('sensor.aion_ems_zeus_data_quality')?.attributes||{}, health=this.s('sensor.aion_ems_zeus_system_health')?.attributes||{}, forecast=this.s('sensor.aion_ems_zeus_forecast')?.attributes||{}, accuracy=this.s('sensor.aion_ems_zeus_prediction_accuracy')?.attributes||{}, learning=this.s('sensor.aion_ems_zeus_learning_intelligence')?.attributes||this.s('sensor.aion_ems_zeus_learning_preview')?.attributes||{}, weather=this.s('sensor.aion_ems_zeus_weather_context')?.attributes||{}, efficiency=this.s('sensor.aion_ems_zeus_home_efficiency')?.attributes||{}, seasonal=this.s('sensor.aion_ems_zeus_seasonal_analysis','sensor.aion_ems_zeus_energy_topology')?.attributes||{}, predictiveBattery=this.s('sensor.aion_ems_zeus_predictive_battery')?.attributes||{}, finance=this.s('sensor.aion_ems_zeus_finance_summary')?.attributes||{}, now=new Date();
-    const zeusVersion=String(this.s('sensor.aion_ems_zeus_platform_status')?.attributes?.version||'16.1.3').replace(/^v/i,'');
+    const zeusVersion=String(this.s('sensor.aion_ems_zeus_platform_status')?.attributes?.version||'16.1.4').replace(/^v/i,'');
     const control=this.s('sensor.aion_ems_zeus_smart_control_safety')?.attributes||{};
     const financeYear=this.financePeriodValueData('year',finance),financeTotal=this.financePeriodValueData('total',finance),financeCurrency=finance.currency||'CHF';
     const incomeYear=this.financeGrossDisplay(financeYear,'export_revenue'),incomeTotal=this.financeGrossDisplay(financeTotal,'export_revenue');
@@ -7890,13 +7893,20 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       }).join('');
       return `<div class="hpd-item" style="display:block"><span>${this.esc(label)}</span>${rows}<small style="display:block;margin-top:10px">Compressor-input ratio only · not full-system SPF</small></div>`;
     };
-    const transitions=Array.isArray(hp.cycle_today_transitions)?hp.cycle_today_transitions:[];
+    const compressorIntervals=Array.isArray(hp.compressor_today_state_intervals)?hp.compressor_today_state_intervals:[];
     const hh=hp.heating_history||{};
     const heatingEvents=Array.isArray(hh.transitions)?hh.transitions:[];
     const heatingTimeline=heatingEvents.length?heatingEvents.map(x=>`<span style="display:inline-block;padding:5px 9px;margin:3px;border:1px solid var(--line);border-radius:7px;color:${x.state==='on'?'#56d9ac':'var(--muted)'}">${this.esc(new Date(x.at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'}))} · ${x.state==='on'?'ON':'OFF'}</span>`).join(''):'<small>No observed heating transitions available.</small>';
     const compressorDiag=(hp.compressor_power_diagnostic&&typeof hp.compressor_power_diagnostic==='object')?hp.compressor_power_diagnostic:{};
     const compressorDiagText=Object.keys(compressorDiag).length?JSON.stringify(compressorDiag,null,2):'No compressor-power diagnostic payload available.';
-    const timeline=transitions.length?transitions.map((x,i)=>{const left=hpX(x.at),next=transitions[i+1],right=next?hpX(next.at):Math.max(left,hpX(new Date().toISOString())),on=String(x.state)==='on';return `<i class="${on?'on':'off'}" style="left:${left}%;width:${Math.max(.35,right-left)}%" title="${new Date(x.at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})} ${String(x.state).toUpperCase()}"></i>`}).join(''):'<span class="none">No timestamped compressor transitions recorded today.</span>';
+    const timeline=compressorIntervals.length?compressorIntervals.map(interval=>{
+      const left=hpX(interval.start),right=hpX(interval.end);
+      const state=interval.state==='on'?'on':interval.state==='off'?'off':'unknown';
+      const label=state==='unknown'?'Unavailable':state.toUpperCase();
+      const title=`${new Date(interval.start).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}–${new Date(interval.end).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})} · ${label}`;
+      const gapStyle=state==='unknown'?';background:repeating-linear-gradient(135deg,transparent 0 3px,var(--muted) 3px 4px)':'';
+      return right>left?`<i class="${state}" style="left:${left}%;width:${right-left}%${gapStyle}" title="${this.esc(title)}" aria-label="${this.esc(title)}"></i>`:'';
+    }).join(''):'<span class="none">Compressor history unavailable.</span>';
     const live=(l,v,s,ic)=>`<article class="hpd-live"><ha-icon icon="${ic}"></ha-icon><div><span>${this.esc(l)}</span><b>${this.esc(v)}</b><small>${this.esc(s)}</small></div></article>`;
     const item=(l,v,s,ic)=>`<div class="hpd-item"><ha-icon icon="${ic}"></ha-icon><div><span>${this.esc(l)}</span><b>${this.esc(v)}</b><small>${this.esc(s)}</small></div></div>`;
     return `<section class="page hp-day"><style>
@@ -9199,13 +9209,17 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const e=this.financePeriodValueData('today',f),finite=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));
     const moneyOrUnavailable=v=>configured&&finite(v)?this.money(Number(v),cur):'Unavailable';
     const energyOrUnavailable=v=>finite(v)?this.kwh(Math.max(0,Number(v))):'Unavailable';
-    const gridCost=configured?e.finance_grid_cost:null,solarValue=configured?e.finance_direct_solar_value:null,batteryValue=configured?e.finance_battery_support_value:null,exportRevenue=configured?e.finance_export_revenue:null,net=configured?e.finance_net_benefit:null;
-    const imp=e.finance_import_kwh,exp=e.finance_export_kwh,direct=e.finance_direct_solar_to_home_kwh,battery=e.finance_battery_support_to_home_kwh;
+    const priced=e.finance_coverage;
+    const solar=this.financeGrossDisplay(e,'direct_solar_value');
+    const gridCost=e.finance_grid_cost,solarValue=solar.amount,batteryValue=e.finance_battery_support_value,exportRevenue=e.finance_export_revenue,net=e.finance_net_benefit;
+    const fixed=priced.pricing_basis==='current_fixed_tariff_estimate';
+    const imp=fixed?priced.grid_import_kwh:priced.import_priced_kwh,exp=fixed?priced.grid_export_kwh:priced.export_priced_kwh;
+    const direct=fixed?priced.direct_solar_kwh:priced.solar_priced_kwh,battery=fixed?priced.battery_support_kwh:priced.battery_priced_kwh;
     const avoided=configured&&finite(e.finance_avoided_import_value)?Number(e.finance_avoided_import_value):null;
-    const standing=configured?e.finance_standing_cost:null;
-    const withoutSystem=configured&&finite(gridCost)&&finite(standing)&&avoided!==null?Number(gridCost)+avoided+standing:null;
+    const withoutSystem=priced.grid_only_consumption_value;
     const afterEnergy=configured&&finite(e.finance_net_grid_cashflow)?-e.finance_net_grid_cashflow:null;
-    const localValue=configured&&finite(solarValue)&&finite(batteryValue)?Number(solarValue)+Number(batteryValue):null;
+    const localValue=priced.covered_gross_energy_benefit;
+    const localPartial=finite(localValue)&&priced.gross_energy_benefit_complete!==true;
     const valueTotal=configured&&localValue!==null&&finite(exportRevenue)?localValue+Number(exportRevenue):null;
     const share=(v)=>valueTotal&&finite(v)?Math.max(0,Math.min(100,Number(v)/valueTotal*100)):0;
     const metric=(label,value,note,icon)=>`<article class="finance-day-card"><ha-icon icon="${icon}"></ha-icon><div><span>${this.esc(label)}</span><b>${this.esc(value)}</b><small>${this.esc(note)}</small></div></article>`;
@@ -9214,7 +9228,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     </style><div class="page-head"><div><span>DAY STATUS</span><h1>Finance</h1><p>Today's measured energy cost, savings and export value.</p></div><div class="page-head-actions"><span class="chip">Today</span></div></div>
       <div class="finance-day-grid">
         ${metric('Grid Cost',moneyOrUnavailable(gridCost),configured?`${energyOrUnavailable(imp)} imported`:'Tariffs not configured','mdi:transmission-tower-import')}
-        ${metric('Solar Value',moneyOrUnavailable(solarValue),configured?`${energyOrUnavailable(direct)} used directly at home`:'Tariffs not configured','mdi:white-balance-sunny')}
+        ${metric('Solar Value',moneyOrUnavailable(solarValue),configured?`${energyOrUnavailable(direct)} priced${solar.partial?' · Partial coverage':''}`:'Tariffs not configured','mdi:white-balance-sunny')}
         ${metric('Battery Value',moneyOrUnavailable(batteryValue),configured?`${energyOrUnavailable(battery)} supporting home`:'Tariffs not configured','mdi:battery-heart-variant')}
         ${metric('Export Revenue',moneyOrUnavailable(exportRevenue),configured?`${energyOrUnavailable(exp)} exported`:'Tariffs not configured','mdi:transmission-tower-export')}
         ${metric('Net Energy Value',moneyOrUnavailable(net),configured?'Canonical Finance Engine · today':'Tariffs not configured','mdi:wallet-outline')}
@@ -9223,8 +9237,8 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
         ${configured?`<div class="finance-day-flow"><div><span>Import tariff</span><b>${moneyOrUnavailable(e.finance_import_tariff)}/kWh</b><small>Configured canonical tariff</small></div><div><span>Export tariff</span><b>${moneyOrUnavailable(e.finance_export_tariff)}/kWh</b><small>Configured canonical tariff</small></div><div><span>Avoided import value</span><b>${moneyOrUnavailable(e.finance_avoided_import_value)}</b><small>Direct solar + battery support</small></div><div><span>Standing cost</span><b>${moneyOrUnavailable(e.finance_standing_cost)}</b><small>Today</small></div></div>`:`<div class="empty">Finance evidence is unavailable until canonical import/export tariffs are configured. Zeus does not invent financial values.</div>`}
       </article>
       ${configured?`<div class="finance-day-breakdown">
-        <article class="panel"><div class="section-title"><div><span>TODAY · BALANCE</span><h2>Grid cashflow and gross avoided value</h2></div><small>${this.esc(cur)}</small></div><div class="finance-day-balance"><div><span>Cost without solar & battery</span><b>${moneyOrUnavailable(withoutSystem)}</b><small>Grid-equivalent energy cost</small></div><div><span>Actual grid cost after export</span><b>${moneyOrUnavailable(afterEnergy)}</b><small>Import + standing − export revenue</small></div><div><span>Total local energy value</span><b>${moneyOrUnavailable(localValue)}</b><small>Direct solar + battery support</small></div></div></article>
-        <article class="panel"><div class="section-title"><div><span>TODAY · VALUE MIX</span><h2>Where today's value came from</h2></div><small>Measured</small></div><div class="finance-value-bars"><div class="finance-value-row"><span>Solar</span><div class="finance-value-track"><div class="finance-value-fill" style="width:${share(solarValue).toFixed(1)}%"></div></div><b>${moneyOrUnavailable(solarValue)}</b></div><div class="finance-value-row"><span>Battery</span><div class="finance-value-track"><div class="finance-value-fill" style="width:${share(batteryValue).toFixed(1)}%"></div></div><b>${moneyOrUnavailable(batteryValue)}</b></div><div class="finance-value-row"><span>Export</span><div class="finance-value-track"><div class="finance-value-fill" style="width:${share(exportRevenue).toFixed(1)}%"></div></div><b>${moneyOrUnavailable(exportRevenue)}</b></div></div></article>
+        <article class="panel"><div class="section-title"><div><span>TODAY · BALANCE</span><h2>Grid cashflow and gross avoided value</h2></div><small>${this.esc(cur)}</small></div><div class="finance-day-balance"><div><span>Cost without solar & battery</span><b>${moneyOrUnavailable(withoutSystem)}</b><small>Grid-only energy cost</small></div><div><span>Actual grid cost after export</span><b>${moneyOrUnavailable(afterEnergy)}</b><small>Import + standing − export revenue</small></div><div><span>Total local energy value</span><b>${moneyOrUnavailable(localValue)}</b><small>${localPartial?'Partial coverage':'Direct solar + battery support'}</small></div></div></article>
+        <article class="panel"><div class="section-title"><div><span>TODAY · VALUE MIX</span><h2>Where today's value came from</h2></div><small>Measured</small></div><div class="finance-value-bars"><div class="finance-value-row"><span>Solar${solar.partial?' · Partial coverage':''}</span><div class="finance-value-track"><div class="finance-value-fill" style="width:${share(solarValue).toFixed(1)}%"></div></div><b>${moneyOrUnavailable(solarValue)}</b></div><div class="finance-value-row"><span>Battery</span><div class="finance-value-track"><div class="finance-value-fill" style="width:${share(batteryValue).toFixed(1)}%"></div></div><b>${moneyOrUnavailable(batteryValue)}</b></div><div class="finance-value-row"><span>Export</span><div class="finance-value-track"><div class="finance-value-fill" style="width:${share(exportRevenue).toFixed(1)}%"></div></div><b>${moneyOrUnavailable(exportRevenue)}</b></div></div></article>
       </div>`:''}
       <article class="panel finance-day-note"><ha-icon icon="mdi:shield-check-outline"></ha-icon><div><b>Measurement authority</b><small>Today values use the existing Zeus Finance Engine and canonical measured energy evidence. Missing financial evidence remains Unavailable.</small></div></article>
     </section>`;
