@@ -160,3 +160,22 @@ def apply_registered_allocation(row, matches):
         if all(item["grid_cost"] is not None for item in totals) else None,
         cost_status="; ".join(dict.fromkeys(item["cost_status"] for item in totals)),
     )
+
+
+
+def monthly_cost_totals(elapsed):
+    """Keep covered cost when another elapsed month lacks financial evidence."""
+    covered = [row["covered_grid_cost"] for row in elapsed if row.get("covered_grid_cost") is not None]
+    complete = bool(elapsed) and all(row.get("cost") is not None for row in elapsed)
+    allocated = any(row.get("grid_share") is not None or row.get("covered_grid_cost") is not None
+                    for row in elapsed)
+    return {
+        "covered_grid_cost": round(sum(covered), 4) if covered else None,
+        "cost": round(sum(row["cost"] for row in elapsed), 2) if complete else None,
+        "priced_grid_kwh": sum(row.get("priced_grid_kwh") or 0 for row in elapsed) if covered else None,
+        "unpriced_grid_kwh": sum(row.get("unpriced_grid_kwh") or 0 for row in elapsed) if covered else None,
+        "source_allocation_partial": allocated and any(
+            row.get("grid_share") is None and row.get("consumption_kwh") != 0
+            or (row.get("unallocated_share") or 0) > 0 for row in elapsed
+        ),
+    }
