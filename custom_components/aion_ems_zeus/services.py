@@ -1164,10 +1164,12 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             and old_tariff.get("export_tariff") == export_tariff
             and (old_tariff.get("tou_periods") or []) == tou_periods
         )
-        if unchanged and not requested:
-            prior = old_tariff.get("effective_from") or old_tariff.get("saved_at")
-            if prior:
-                effective = datetime.fromisoformat(prior)
+        prior = old_tariff.get("effective_from") or old_tariff.get("saved_at")
+        prior_start = dt_util.parse_datetime(prior) if isinstance(prior, str) else None
+        same_version = unchanged and (not requested or effective == prior_start)
+        if same_version and not requested:
+            if prior_start is not None:
+                effective = prior_start
             requested = old_tariff.get("user_valid_from")
         if requested:
             histories = [*(old_tariff.get("tariff_schedule_history") or []),
@@ -1176,12 +1178,11 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                 end = datetime.fromisoformat(version["valid_until"])
                 if end.tzinfo and effective < end:
                     raise vol.Invalid("Tariff valid from overlaps an existing historical tariff version")
-            prior = old_tariff.get("effective_from") or old_tariff.get("saved_at")
-            if not unchanged and old_tariff.get("enabled") and old_tariff.get("tariff_mode") != "dynamic" and prior:
-                prior_start = datetime.fromisoformat(prior)
-                if prior_start.tzinfo and effective < prior_start:
-                    raise vol.Invalid("Tariff valid from precedes the current tariff version")
-        history = (list(old_tariff.get("tariff_schedule_history") or []) if unchanged
+            if (not same_version and old_tariff.get("enabled")
+                    and old_tariff.get("tariff_mode") != "dynamic" and prior_start
+                    and prior_start.tzinfo and effective <= prior_start):
+                raise vol.Invalid("A new tariff version must start after the current tariff version")
+        history = (list(old_tariff.get("tariff_schedule_history") or []) if same_version
                    else close_tariff_schedule(old_tariff, effective))
         core.registry.data.setdefault("sources", {})["tariffs"] = {
             "enabled": True, "currency": str(call.data.get("currency", "CHF")).upper(),
@@ -1195,7 +1196,10 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             "saved_at": now.isoformat(),
             "effective_from": effective.isoformat(),
             "user_valid_from": requested or None,
-            "tariff_timezone": str(dt_util.DEFAULT_TIME_ZONE),
+            "tariff_timezone": (
+                old_tariff.get("tariff_timezone") or str(dt_util.DEFAULT_TIME_ZONE)
+                if same_version else str(dt_util.DEFAULT_TIME_ZONE)
+            ),
             "fixed_tariff_history": list(old_tariff.get("fixed_tariff_history") or []),
             "tariff_schedule_history": history,
         }

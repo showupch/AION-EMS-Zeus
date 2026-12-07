@@ -28,8 +28,20 @@ from homeassistant.util import dt as dt_util
 from homeassistant.components.energy import async_get_manager
 from homeassistant.components.recorder import get_instance, history
 from homeassistant.components.recorder.util import session_scope
+from homeassistant.components.recorder.statistics import statistics_during_period
 
 _LOGGER = logging.getLogger(__name__)
+
+
+
+def read_finance_meter_statistics(hass, groups, start, end, timestamp, audit):
+    """Read and normalize bounded Recorder evidence on its executor."""
+    ids = {entity for group in groups.values() for entity in group}
+    statistics = statistics_during_period(
+        hass, start - timedelta(hours=1), end, ids, "hour", {"energy": "kWh"}, {"sum"},
+    )
+    return hourly_meter_finance_rows(statistics, groups, start, end, timestamp, audit,
+                                     include_precision=True)
 
 
 class HistoricalAnalyticsEngine:
@@ -433,14 +445,10 @@ class HistoricalAnalyticsEngine:
                     start_utc = max(start_utc, dt_util.as_utc(epoch))
                 end_utc = dt_util.as_utc(now).replace(minute=0, second=0, microsecond=0)
                 try:
-                    response = await self.hass.services.async_call("recorder", "get_statistics", {
-                        "statistic_ids": fin_ids, "start_time": start_utc - timedelta(hours=1),
-                        "end_time": end_utc, "period": "hour", "types": ["sum"], "units": {"energy": "kWh"},
-                    }, blocking=True, return_response=True)
                     meter_audit = {"status": "Recorder finance query completed"}
-                    self._ha_finance_meter_hourly = await self.hass.async_add_executor_job(
-                        hourly_meter_finance_rows, (response or {}).get("statistics", response or {}),
-                        finance_groups, start_utc, end_utc, self._ha_stat_datetime, meter_audit,
+                    self._ha_finance_meter_hourly = await get_instance(self.hass).async_add_executor_job(
+                        read_finance_meter_statistics, self.hass, finance_groups,
+                        start_utc, end_utc, self._ha_stat_datetime, meter_audit,
                     )
                     meter_audit["gross_excluded_channels"] = sorted(self._ha_finance_gross_exclusions)
                     self._ha_finance_meter_audit = meter_audit

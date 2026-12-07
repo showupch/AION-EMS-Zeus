@@ -144,7 +144,7 @@ class AionCore:
             self.event_bus, self.registry, self.forecast, self.optimizer, self.device_analytics
         )
         self.device_energy_attribution = DeviceEnergyAttributionEngine(self.hass, self.event_bus, self.registry, self.device_analytics, self.analytics)
-        self.finance = FinanceEngine(self.event_bus, self.registry, self.analytics, self.device_analytics, self.data_quality, self.forecast)
+        self.finance = FinanceEngine(self.event_bus, self.registry, self.analytics, self.device_analytics, self.data_quality, self.forecast, hass=hass, publish_history=self._async_publish_finance_history)
         self.daily_briefing = DailyBriefingEngine(
             self.event_bus, self.analytics, self.device_analytics, self.optimizer, self.forecast
         )
@@ -327,7 +327,7 @@ class AionCore:
         # Read-only, bounded heat-pump evidence: startup only, not the live 5s loop.
         await self._async_startup_step("heat_pump_total_input", self.device_analytics.async_refresh_total_input_if_due)
         await self._async_startup_step("device_analytics", self.device_analytics.refresh)
-        await self._async_startup_step("battery_history", self.analytics.async_refresh_ha_energy_battery)
+        await self._async_startup_step("battery_history", self._async_capture_finance_inputs)
         await self._async_startup_step("device_energy_attribution", self.device_energy_attribution.async_refresh)
         await self._async_startup_step("observation_knowledge_load", self.observation_knowledge.async_load)
         await self._async_startup_step("intelligence_memory_load", self.intelligence_memory.async_load)
@@ -449,6 +449,7 @@ class AionCore:
             self._unsub_switch_hub_tick = None
         self._cancel_startup_mapping_restore()
         self._cancel_startup_engine_recovery()
+        await self.finance.async_close()
         await self.update_engine.async_stop()
 
     def _schedule_startup_mapping_restore(self) -> None:
@@ -762,6 +763,12 @@ class AionCore:
         self.data_lake.refresh_summary()
         self._refresh_decision_and_api_engines()
 
+    async def _async_publish_finance_history(self, reason) -> None:
+        await self.update_engine.async_publish_current_snapshot(reason)
+
+    async def _async_capture_finance_inputs(self) -> None:
+        await self.finance.async_capture_history(self.analytics.async_refresh_ha_energy_battery)
+
     async def async_capture_pipeline_snapshot(self) -> None:
         # Refresh live measurements first, then retrieve modern HA future weather
         # before decision engines calculate the forecast.
@@ -780,7 +787,8 @@ class AionCore:
         # Daily capture refresh; the reader enforces its own 15-minute guard.
         await self.device_analytics.async_refresh_total_input_if_due()
         self.device_analytics.refresh()
-        await self.analytics.async_refresh_ha_energy_battery()
+        await self._async_capture_finance_inputs()
+        self.finance.refresh()
         await self.device_energy_attribution.async_refresh()
         self.data_lake.refresh_summary()
 

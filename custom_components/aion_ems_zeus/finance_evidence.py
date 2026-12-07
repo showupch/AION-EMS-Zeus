@@ -1,10 +1,13 @@
 """Price measured intervals without extending tariffs or evidence beyond their scope."""
 
 from collections import Counter
+from math import ulp
 from datetime import datetime, timedelta, timezone
 
 from homeassistant.util import dt as dt_util
 
+from .finance_practical_payback import bill_interval
+from .finance_reconstruction import priced_bounds
 from .measurement_evidence import energy_value, finite_number
 from .period_authority import canonical_period_windows
 
@@ -105,7 +108,7 @@ def financial_indicators(values):
 
 
 
-def price_interval(rows, rate_for_interval, now, source):
+def price_interval(rows, rate_for_interval, now, source, *, extended=False):
     """Keep priced subtotals distinct from complete-period amounts."""
     indexed = {}
     for row in rows:
@@ -138,6 +141,15 @@ def price_interval(rows, rate_for_interval, now, source):
                 ("battery", battery, finite_number(rates[0])),
             )
         }
+        if extended:
+            priced[stamp]["indicative_bill"] = bill_interval(meter, rates)
+            priced[stamp]["reconstruction"] = priced_bounds(meter, finite_number(rates[0]))
+            priced[stamp]["no_storage_activity"] = (
+                not meter.get("other_generation_possible") and not meter.get("house_conflicts")
+                and all(energy_value(meter.get(key)) == 0 for key in (
+                    "battery_charge_energy_kwh", "battery_discharge_energy_kwh"))
+                and priced[stamp]["reconstruction"][0] == "conditional_estimate_bounds"
+            )
         priced[stamp]["gross_flow_reasons"] = priced_reasons
         priced[stamp]["source_meter_presence"] = (
             energy_value(meter.get("solar_energy_kwh")) is not None,
@@ -161,7 +173,10 @@ def price_interval(rows, rate_for_interval, now, source):
             unpriced = [energy for row in period for energy, value in [row[key]]
                         if energy is not None and value is None]
             output[f"{key}_unpriced_observed_kwh"] = round(sum(unpriced), 4) if unpriced else None
-            output[f"{key}_hour_coverage_percent"] = round(100 * len(amounts) / expected, 1) if expected > 0 else None
+            coverage_percent = round(100 * len(amounts) / expected, 1) if expected > 0 else None
+            if coverage_percent is not None and not coverage_complete:
+                coverage_percent = min(99.9, coverage_percent)
+            output[f"{key}_hour_coverage_percent"] = coverage_percent
             output[f"{key}_coverage_complete"] = coverage_complete
             output[f"covered_{cost}"] = round(subtotal, 4) if subtotal is not None else None
             output[cost] = output[f"covered_{cost}"] if coverage_complete else None
@@ -202,15 +217,37 @@ def price_interval(rows, rate_for_interval, now, source):
         for stamp, row in scoped:
             day = dt_util.as_local(stamp).date().isoformat()
             label = day[:7] if name in ("year", "total") else day
-            group = groups.setdefault(label, {"label": label, "cost": None, "income": None})
-            for key, column, valid in (("import", "cost", output["import_coverage_complete"]),
-                                       ("export", "income", output["export_coverage_complete"])):
+            group = groups.setdefault(label, {"label": label, "cost": None, "income": None,
+                                            "cost_hours": 0, "income_hours": 0, "matched_balance": None})
+            cost, income = row["import"][1], row["export"][1]
+            if cost is not None and income is not None:
+                group["matched_balance"] = (group["matched_balance"] or 0) + income - cost
+            for key, column in (("import", "cost"), ("export", "income")):
                 value = row[key][1]
-                if valid and value is not None:
+                if value is not None:
                     group[column] = (group[column] or 0) + value
+                    group[f"{column}_hours"] += 1
         output["chart"] = [groups[key] for key in sorted(groups) if
                            groups[key]["cost"] is not None or groups[key]["income"] is not None]
+        output["chart_partial"] = bool(output["chart"] and not output["coverage_complete"])
+        if extended:
+            estimates = [row["reconstruction"][1] for row in period if row["reconstruction"][1] is not None]
+            output["historical_reconstruction"] = {
+                "method": "Conditional gross bounds from synchronized counters; arithmetic precision only",
+                "priced_hours": len(estimates),
+                "outcomes": dict(Counter(row["reconstruction"][0] for row in period)),
+                "covered_value_bounds": {
+                    key: [round(sum(item[key][index] for item in estimates), 4) for index in range(2)]
+                    for key in ("solar", "battery", "local")
+                } if estimates else None,
+            }
         result[name] = output
+    if extended:
+        from .finance_payback import summarize_days
+
+        practical = {}
+        result["_payback_days"] = summarize_days(priced, now, practical=practical)
+        result["_practical_payback_days"] = practical
     return result
 
 
@@ -509,7 +546,7 @@ def forecast_grid_outlook(forecast, now, rates):
     return result
 
 
-def hourly_meter_finance_rows(statistics, groups, start, end, timestamp, audit=None):
+def hourly_meter_finance_rows(statistics, groups, start, end, timestamp, audit=None, *, include_precision=False):
     """Require adjacent hourly counter readings from every mapped meter in a channel."""
     changes = {}
     hour = timedelta(hours=1)
@@ -537,6 +574,7 @@ def hourly_meter_finance_rows(statistics, groups, start, end, timestamp, audit=N
             readings[stamp] = finite_number(row.get("sum"))
 
         outcomes, deltas = Counter(), {}
+        precision = {}
         for index in range(expected):
             stamp = first + index * hour
             previous = stamp - hour
@@ -553,7 +591,9 @@ def hourly_meter_finance_rows(statistics, groups, start, end, timestamp, audit=N
                 outcomes["counter_decrease"] += 1
             else:
                 deltas[stamp] = value - prior
-        changes[entity_id] = deltas
+                if include_precision:
+                    precision[stamp] = ulp(value) + ulp(prior) + ulp(deltas[stamp])
+        changes[entity_id] = (deltas, precision)
         if audit is not None:
             audit.setdefault("meters", {})[entity_id] = {
                 **dict(sorted(outcomes.items())), "accepted_hours": len(deltas),
@@ -561,15 +601,21 @@ def hourly_meter_finance_rows(statistics, groups, start, end, timestamp, audit=N
             }
     output = {}
     for channel, ids in groups.items():
-        complete = set.intersection(*(set(changes[entity]) for entity in ids)) if ids else set()
+        complete = set.intersection(*(set(changes[entity][0]) for entity in ids)) if ids else set()
         if audit is not None:
             audit.setdefault("channels", {})[channel] = {
                 "mapped_meters": list(ids), "accepted_hours": len(complete),
                 "incomplete_hours": expected - len(complete),
             }
         for stamp in complete:
-            output.setdefault(stamp, {"start": stamp.isoformat()})[channel] = sum(
-                changes[entity][stamp] for entity in ids)
+            target = output.setdefault(stamp, {"start": stamp.isoformat()})
+            target[channel] = sum(changes[entity][0][stamp] for entity in ids)
+            if include_precision:
+                target["_arithmetic_uncertainty_kwh"] = (
+                    target.get("_arithmetic_uncertainty_kwh", 0.0)
+                    + sum(changes[entity][1][stamp] for entity in ids)
+                    + len(ids) * ulp(target[channel])
+                )
     if audit is not None:
         audit.update(start=start.isoformat(), end=end.isoformat(), expected_hours=expected, requested_unit="kWh")
     return [output[key] for key in sorted(output)]

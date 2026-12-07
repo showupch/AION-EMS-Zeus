@@ -565,7 +565,10 @@ async def _websocket_heat_pump_day_history(hass, connection, msg) -> None:
 
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/heat_pump_monthly_energy"})
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/heat_pump_monthly_energy",
+    vol.Optional("circuit", default="heat_pump"): vol.In(("heat_pump", "dhw")),
+})
 @websocket_api.async_response
 async def _websocket_heat_pump_monthly_energy(hass, connection, msg) -> None:
     """Monthly whole-unit HP electrical energy from Recorder statistics only."""
@@ -607,7 +610,19 @@ async def _websocket_heat_pump_monthly_energy(hass, connection, msg) -> None:
             source_status.append("split_heating_dhw")
         else:
             source_status.append("incomplete")
-    rows = [{"month": boundaries[i].strftime("%Y-%m"), "label": boundaries[i].strftime("%b %Y"), "consumption_kwh": None,
+    if msg.get("circuit") == "dhw":
+        registered = core.registry.data.get("devices", [])
+        ids = [str(d["energy_entity"]) for d in registered
+               if d.get("type") in {"dhw", "water_heater", "boiler"} and d.get("energy_entity")]
+        ids.extend(str(d["dhw_electrical_energy_entity"]) for d in devices
+                   if d.get("separate_heating_dhw_measurements") is True
+                   and d.get("dhw_electrical_energy_entity")
+                   and d.get("dhw_electrical_energy_entity") not in
+                       (d.get("heating_electrical_energy_entity"), d.get("energy_entity")))
+        devices = [d for d in registered if d.get("energy_entity") in ids
+                   and d.get("type") in {"dhw", "water_heater", "boiler"}]
+        source_status = ["whole_unit"] if len(devices) == len(ids) else ["split_heating_dhw"]
+    rows = [{"future": boundaries[i] >= now, "month": boundaries[i].strftime("%Y-%m"), "label": boundaries[i].strftime("%b %Y"), "consumption_kwh": None,
              "self_sufficiency": None, "pv_share": None, "grid_share": None, "cost": None} for i in range(12)]
     if not ids or len(ids) != len(set(ids)) or "incomplete" in source_status:
         connection.send_result(msg["id"], {"rows": rows, "status": "Missing or overlapping electrical energy sources", "year_start": start_local.date().isoformat()})
@@ -690,12 +705,10 @@ async def _websocket_heat_pump_monthly_energy(hass, connection, msg) -> None:
     if complete:
         for field in ("pv_share", "grid_share", "self_sufficiency", "battery_share", "unallocated_share"):
             totals[field] = round(sum(r["consumption_kwh"] * r[field] for r in attributed) / total_consumption, 1)
-        covered = [r["covered_grid_cost"] for r in attributed if r.get("covered_grid_cost") is not None]
-        totals["covered_grid_cost"] = round(sum(covered), 4) if covered else None
-        totals["priced_grid_kwh"] = sum(r.get("priced_grid_kwh") or 0 for r in attributed)
-        totals["unpriced_grid_kwh"] = sum(r.get("unpriced_grid_kwh") or 0 for r in attributed)
-        if all(r.get("cost") is not None for r in attributed):
-            totals["cost"] = round(sum(r["cost"] for r in attributed), 2)
+    elapsed = [row for index, row in enumerate(rows) if not row["future"]
+               and (epoch is None or dt_util.as_utc(boundaries[index + 1]) > epoch)]
+    from .heat_pump_source_allocation import monthly_cost_totals
+    totals.update(monthly_cost_totals(elapsed))
     # Always expose a reason when cost cannot be populated. No tariff
     # amount is invented and monthly consumption remains independent.
     cost_diagnostics = [
