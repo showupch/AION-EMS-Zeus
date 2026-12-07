@@ -809,9 +809,16 @@ class ConversationalZeusAssistant:
             grid = f"Covered grid energy expenditure is {self._money(covered, currency)}."
         else:
             grid = "Grid energy expenditure is unavailable."
+        def amount(key):
+            value = values.get(key)
+            subtotal = values.get(f"covered_{key}")
+            if value is None and subtotal is not None:
+                return f"{self._money(subtotal, currency)} (partial coverage)"
+            return self._money(value, currency)
+
         return (
-            f"This {name} grid energy cost is {self._money(values.get('grid_cost'), currency)}, "
-            f"and export revenue is {self._money(values.get('export_revenue'), currency)}. {grid} "
+            f"This {name} grid energy cost is {amount('grid_cost')}, "
+            f"and export revenue is {amount('export_revenue')}. {grid} "
             f"Net savings are {self._money(values.get('net_benefit'), currency)}. "
             "Historical results depend on matched measurement and tariff coverage."
         )
@@ -1046,7 +1053,7 @@ class ConversationalZeusAssistant:
             {"id":"trusted_start","question":"What is my trusted Zeus data start?","answer":accounting_conf.get('epoch_note') or "Zeus is using all available Home Assistant history.","source":"Central Period Authority","confidence":98},
             {"id":"period_quality","question":"Are my Today, Week, Month and Year periods trustworthy?","answer":((lambda pq: "Period quality: " + ", ".join(f"{name.title()} {str((pq.get(name) or {}).get('status') or 'Waiting')}" + (" (epoch-limited)" if (pq.get(name) or {}).get('epoch_limited') else "") for name in ('today','week','month','year')) + "." if pq else "Period-quality diagnostics are still being prepared.")(accounting_conf.get('period_quality') if isinstance(accounting_conf.get('period_quality'),dict) else {})),"source":"Central Period Authority + Diagnostics","confidence":int(self._num(accounting_conf.get('percent'),75))},
             {"id":"reconciliation","question":"Did Zeus have to reconcile any energy data?","answer":((lambda ev: (f"Yes. Zeus reports {len(ev)} recent reconciliation event(s). The accounting values remain bounded by the same-period whole-home measurements." if ev else "No reconciliation intervention is currently reported in Accounting Confidence."))(accounting_conf.get('reconciliation_events') if isinstance(accounting_conf.get('reconciliation_events'),list) else [])),"source":"Accounting Integrity Diagnostics","confidence":int(self._num(accounting_conf.get('percent'),80))},
-            {"id":"finance_explain","question":"How is my net energy benefit calculated?","answer":f"Zeus combines avoided grid purchases from direct solar and battery support with export revenue, then subtracts grid energy cost and any configured standing charge. Today the calculated net energy benefit is {self._money(net_benefit,currency)}.","source":"Canonical Finance Reconciliation","confidence":int(self._num(accounting_conf.get('percent'),80))},
+            {"id":"finance_explain","question":"How is my net energy benefit calculated?","answer":f"Verified net benefit requires a supported no-system baseline, matched tariffs, storage charging costs and losses, and export opportunity costs. Today the calculated net energy benefit is {self._money(net_benefit,currency)}.","source":"Canonical Finance Reconciliation","confidence":int(self._num(accounting_conf.get('percent'),80))},
             {"id":"performance_improve","question":"How can I improve my energy performance?","answer":performance_advice,"source":"Canonical Energy Performance + Recommendation Logic","confidence":min(92,int(self._num(accounting_conf.get('percent'),80)))},
             {"id":"data_limits","question":"Is anything limiting the accuracy of my Zeus data?","answer":((lambda limits: "Current accounting limits: " + "; ".join(str(x) for x in limits) + "." if limits else "No active accounting data limits are currently reported.")(accounting_conf.get('active_limits') if isinstance(accounting_conf.get('active_limits'),list) else [])),"source":"Diagnostics & Confidence","confidence":int(self._num(accounting_conf.get('percent'),80))},
         ]

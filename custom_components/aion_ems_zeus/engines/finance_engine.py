@@ -2,26 +2,45 @@
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import logging
+from types import SimpleNamespace
+
 from datetime import datetime, timezone, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from homeassistant.util import dt as dt_util
 
 from ..finance_evidence import NET_EVIDENCE_REASON, fixed_today_values, forecast_grid_outlook, price_interval, schedule_tariff_pricer
 from ..period_authority import accounting_year_start, canonical_period_windows
+from ..finance_payback import qualify_payback
+from ..finance_practical_payback import estimate_payback
 from ..measurement_evidence import energy_value, finite_number
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class FinanceEngine:
     """Calculate transparent financial values from measured daily energy."""
 
-    def __init__(self, event_bus, registry, analytics, device_analytics, data_quality, forecast=None) -> None:
+    def __init__(self, event_bus, registry, analytics, device_analytics, data_quality, forecast=None, *, hass=None, publish_history=None) -> None:
         self.event_bus = event_bus
         self.registry = registry
         self.analytics = analytics
         self.device_analytics = device_analytics
         self.data_quality = data_quality
         self.forecast = forecast
+        self._hass = hass
+        self._publish_history = publish_history
+        self._history_task = None
+        self._history_cache = None
+        self._history_inputs = None
+        self._history_generation = 0
+        self._history_capture_running = False
+        self._closed = False
         self.last: dict[str, Any] = {"status": "Not configured"}
 
     @staticmethod
@@ -150,9 +169,9 @@ class FinanceEngine:
             return matching[0]["price_per_kwh"]
         return None
 
-    def _dynamic_hourly_values(self, slots, export_rate, export_depreciation=None):
+    def _dynamic_hourly_values(self, slots, export_rate, export_depreciation=None, *, now=None, extended=False):
         rows, source = self._finance_hourly_grid_rows()
-        now = dt_util.now()
+        now = now or dt_util.now()
 
         def rates(stamp):
             rate = self._dynamic_rate_for_hour(stamp, slots)
@@ -163,7 +182,7 @@ class FinanceEngine:
             export = rate - export_depreciation if today and export_depreciation is not None else None
             return rate, export
 
-        return price_interval(rows, rates, now, source)
+        return price_interval(rows, rates, now, source, extended=extended)
 
     @staticmethod
     def _period_matches(minute: int, start: int, end: int) -> bool:
@@ -206,7 +225,7 @@ class FinanceEngine:
             meter_rows = getattr(self.analytics, "_ha_consumption_hourly", [])
         canonical = indexed(meter_rows or [])
         qualified = getattr(self.analytics, "_ha_finance_meter_hourly", None) is not None
-        excluded = getattr(self.analytics, "_ha_finance_gross_exclusions", frozenset())
+        excluded = getattr(self.analytics, "_ha_finance_gross_exclusions", None) or frozenset()
         other_generation = getattr(self.analytics, "_ha_finance_other_generation", False)
         fallback = indexed(getattr(self.analytics, "_ha_finance_grid_hourly", []) or [])
         rows = []
@@ -237,18 +256,119 @@ class FinanceEngine:
         )
         return rows, source
 
-    def _tou_hourly_values(self, periods, export_rate, config=None):
+    def _tou_hourly_values(self, periods, export_rate, config=None, *, now=None, extended=False):
         rows, source = self._finance_hourly_grid_rows()
-        now = dt_util.now()
+        now = now or dt_util.now()
         config = config or {"tariff_mode": "time_of_use", "tou_periods": periods, "export_tariff": export_rate}
         rates = schedule_tariff_pricer(config, now, legacy_today=True)
         basis = ("_dated_tou_tariff_estimate" if config.get("saved_at") or config.get("effective_from")
                  else "_current_tou_schedule_estimate")
         versions = [config, *(config.get("tariff_schedule_history") or [])]
         confirmed = any(isinstance(version, dict) and version.get("user_valid_from") for version in versions)
-        return price_interval(rows, rates, now, source + basis + ("_user_confirmed" if confirmed else ""))
+        return price_interval(rows, rates, now, source + basis + ("_user_confirmed" if confirmed else ""), extended=extended)
+
+    def _compute_history(self, cfg, now):
+        if not cfg.get("enabled"):
+            return {}
+        mode = str(cfg.get("tariff_mode") or "fixed").lower()
+        export = finite_number(cfg.get("export_tariff"))
+        if mode == "time_of_use" and (periods := self._tou_periods(cfg)):
+            return self._tou_hourly_values(periods, export, cfg, now=now, extended=True)
+        if mode == "dynamic" and (slots := self._dynamic_slots(cfg)):
+            depreciation = finite_number(cfg.get("export_depreciation"))
+            return self._dynamic_hourly_values(
+                slots, export, depreciation if depreciation is not None and depreciation >= 0 else None,
+                now=now, extended=True,
+            )
+        if mode == "fixed" and any(cfg.get(key) for key in (
+            "saved_at", "effective_from", "fixed_tariff_history", "tariff_schedule_history"
+        )):
+            rows, source = self._finance_hourly_grid_rows()
+            versions = [cfg, *(cfg.get("tariff_schedule_history") or [])]
+            confirmed = any(isinstance(version, dict) and version.get("user_valid_from") for version in versions)
+            return price_interval(
+                rows, schedule_tariff_pricer(cfg, now), now,
+                source + "_dated_fixed_tariff" + ("_user_confirmed" if confirmed else ""), extended=True,
+            )
+        return {}
+
+    def _mapping_scope(self):
+        data = self.registry.data
+        return (
+            dict(data.get("entity_mappings") or {}),
+            tuple(str(device.get("id")) for device in data.get("devices", []) if device.get("hybrid_inverter")),
+        )
+
+    async def async_capture_history(self, refresh_recorder):
+        if self._closed or self._history_capture_running:
+            return
+        self._history_capture_running = True
+        try:
+            scope = self._mapping_scope()
+            await refresh_recorder()
+            if self._closed or scope != self._mapping_scope():
+                return
+            # Recorder replaces these lists instead of mutating published rows.
+            fields = (
+                "_ha_finance_meter_hourly", "_ha_consumption_hourly", "_ha_finance_grid_hourly",
+                "_ha_finance_gross_exclusions", "_ha_finance_other_generation", "_ha_finance_meter_audit",
+            )
+            self._history_inputs = (scope, SimpleNamespace(**{
+                key: getattr(self.analytics, key, None) for key in fields
+            }))
+            self._history_generation += 1
+        finally:
+            self._history_capture_running = False
+
+    def _history_key(self, cfg, now):
+        return (
+            cfg, self._history_generation, self._mapping_scope(),
+            now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0),
+            tuple(window.start for window in canonical_period_windows(now).values()),
+        )
+
+    def _request_history(self, cfg, now):
+        if self._closed or not cfg.get("enabled") or self._history_inputs is None:
+            return {}
+        scope, snapshot = self._history_inputs
+        key = self._history_key(cfg, now)
+        if key[2] != scope:
+            return {}
+        if self._history_cache is not None and self._history_cache[0] == key:
+            return self._history_cache[1]
+        if self._history_task is None:
+            detached_key = (copy.deepcopy(cfg), *key[1:])
+            self._history_task = self._hass.async_create_task(
+                self._async_price_history(detached_key, now, snapshot), "Zeus historical finance",
+            )
+        return {}
+
+    async def _async_price_history(self, key, now, snapshot):
+        worker = copy.copy(self)
+        worker.analytics = snapshot
+        try:
+            result = await self._hass.async_add_executor_job(worker._compute_history, key[0], now)
+            current_cfg = self.registry.data.get("sources", {}).get("tariffs", {})
+            if not self._closed and key == self._history_key(current_cfg, dt_util.now()):
+                self._history_cache = (key, {**result, "_generation": key[1]})
+                self.refresh()
+                if self._publish_history is not None:
+                    await self._publish_history("finance_history_ready")
+        except Exception:
+            _LOGGER.exception("Zeus historical finance snapshot failed")
+        finally:
+            self._history_task = None
+
+    async def async_close(self):
+        self._closed = True
+        if self._history_task is not None:
+            self._history_task.cancel()
+            await asyncio.gather(self._history_task, return_exceptions=True)
+        self._history_inputs = None
+        self._history_cache = None
 
     def refresh(self) -> dict[str, Any]:
+        now = dt_util.now()
         cfg = self.registry.data.get("sources", {}).get("tariffs", {})
         currency = str(cfg.get("currency") or "CHF").upper()[:4]
         enabled = bool(cfg.get("enabled"))
@@ -269,9 +389,9 @@ class FinanceEngine:
         active_import_rate = configured_import_rate
         active_tariff_name = "Fixed"
         if tariff_mode == "time_of_use" and tou_periods:
-            active_import_rate, active_tariff_name = self._tou_rate_for_datetime(dt_util.now(), tou_periods)
+            active_import_rate, active_tariff_name = self._tou_rate_for_datetime(now, tou_periods)
         elif tariff_mode == "dynamic" and dynamic_slots:
-            dynamic_rate, active_tariff_name = self._dynamic_rate_for_datetime(dt_util.now(), dynamic_slots)
+            dynamic_rate, active_tariff_name = self._dynamic_rate_for_datetime(now, dynamic_slots)
             active_import_rate = dynamic_rate
         active_export_rate = (active_import_rate - export_depreciation
                               if active_import_rate is not None else None) if tariff_mode == "dynamic" and export_depreciation is not None else configured_export_rate
@@ -316,18 +436,12 @@ class FinanceEngine:
             # assign only the residual local home supply to solar.
             direct_solar = remaining_home_after_battery
 
-        tou_values = self._tou_hourly_values(tou_periods, configured_export_rate, cfg) if tariff_mode == "time_of_use" and tou_periods else {}
-        dynamic_values = self._dynamic_hourly_values(dynamic_slots, configured_export_rate, export_depreciation) if tariff_mode == "dynamic" and dynamic_slots else {}
-        fixed_history = {}
-        if enabled and tariff_mode == "fixed" and (cfg.get("saved_at") or cfg.get("effective_from") or cfg.get("fixed_tariff_history") or cfg.get("tariff_schedule_history")):
-            now = dt_util.now()
-            grid_rows, source = self._finance_hourly_grid_rows()
-            rates = schedule_tariff_pricer(cfg, now)
-            versions = [cfg, *(cfg.get("tariff_schedule_history") or [])]
-            confirmed = any(isinstance(version, dict) and version.get("user_valid_from") for version in versions)
-            fixed_history = price_interval(grid_rows, rates, now,
-                                           source + "_dated_fixed_tariff" + ("_user_confirmed" if confirmed else ""))
-        period_values = dynamic_values if tariff_mode == "dynamic" else fixed_history or tou_values
+        if getattr(self, "_hass", None) is None:
+            period_values = self._compute_history(cfg, now)
+        else:
+            period_values = self._request_history(cfg, now)
+        tou_values = period_values if tariff_mode == "time_of_use" else {}
+        dynamic_values = period_values if tariff_mode == "dynamic" else {}
         today_priced = dict(period_values.get("today") or {})
         devices = [{
             "id": device.get("id"), "name": device.get("name"),
@@ -344,16 +458,16 @@ class FinanceEngine:
             for name in ("today", "week", "month", "year", "total")
         }
         if enabled and tariff_mode == "fixed":
-            reconciled_periods["today"] = fixed_today_values(
+            reconciled_periods["today"] = {**today_priced, **fixed_today_values(
                 qualified_today, configured_import_rate, configured_export_rate,
                 energy_value(cfg.get("standing_charge")),
-            )
+            )}
         if not enabled:
             reconciled_periods = {name: {"pricing_basis": "tariff_not_configured"}
                                   for name in reconciled_periods}
-        for name, window in canonical_period_windows().items():
+        for name, window in canonical_period_windows(now).items():
             result = reconciled_periods[name]
-            result["period_start"] = window.as_dict()["start"]
+            result.setdefault("period_start", window.as_dict()["start"])
             for channel in ("solar", "battery"):
                 result.setdefault(f"{channel}_value_reason", "Tariff and home-directed meter evidence unavailable")
             result.setdefault("net_benefit_reason", NET_EVIDENCE_REASON)
@@ -373,7 +487,6 @@ class FinanceEngine:
                 if payback_enabled and gross_investment is not None else None,
             "annual_maintenance": annual_maintenance if payback_enabled else None,
             "commissioning_date": payback_cfg.get("commissioning_date"),
-            "evidence_days": 0,
             "measured_energy_value": None, "measured_avoided_import_value": None,
             "measured_export_value": None, "annualized_gross_benefit": None,
             "annualized_net_benefit": None, "simple_payback_years": None,
@@ -382,6 +495,20 @@ class FinanceEngine:
             "confidence_label": "Insufficient financial evidence",
             "method": "Payback requires historical tariff coverage, charging costs and net benefit evidence.",
         }
+
+        system_payback.update(qualify_payback(
+            payback_cfg, period_values.get("_payback_days", {}), now,
+            system_payback["net_investment"], annual_maintenance,
+        ))
+        system_payback["practical_indicative"] = estimate_payback(
+            payback_cfg, period_values.get("_practical_payback_days", {}), now,
+            system_payback["net_investment"], annual_maintenance,
+        )
+        system_payback["method"] = (
+            "Verified payback requires net benefit evidence. The indicative unchanged-load scenario "
+            "requires 365 consecutive completed local days, all seasons and no storage activity "
+            "in the observation window. It subtracts annual maintenance and counts only evidenced recovery."
+        )
 
         # Read-only finance reconciliation: retain the actual inputs and
         # explain differences between hourly pricing and live daily totals.
@@ -418,7 +545,6 @@ class FinanceEngine:
         }
 
         outlook = {}
-        now = dt_util.now()
         if enabled and self.forecast is not None:
             if tariff_mode == "dynamic":
                 def outlook_rates(stamp):
@@ -435,11 +561,21 @@ class FinanceEngine:
                 "finance_hours": getattr(self.forecast, "finance_hours", ()),
             }, now, outlook_rates)
 
+        effective_from = cfg.get("effective_from") or cfg.get("saved_at")
+        effective_stamp = dt_util.parse_datetime(effective_from) if isinstance(effective_from, str) else None
+        try:
+            tariff_zone = ZoneInfo(cfg["tariff_timezone"]) if cfg.get("tariff_timezone") else dt_util.DEFAULT_TIME_ZONE
+        except (TypeError, ValueError, ZoneInfoNotFoundError):
+            tariff_zone = dt_util.DEFAULT_TIME_ZONE
+        effective_date = (effective_stamp.astimezone(tariff_zone).date().isoformat()
+                          if effective_stamp is not None and effective_stamp.tzinfo is not None else None)
+
         self.last = {
             "status": "Ready" if enabled else "Not configured",
             "configured": enabled, "currency": currency, "tariff_mode": tariff_mode,
             "user_valid_from": cfg.get("user_valid_from"),
-            "tariff_effective_from": cfg.get("effective_from") or cfg.get("saved_at"),
+            "tariff_effective_from": effective_from,
+            "tariff_effective_local_date": effective_date,
             "configured_tariff_mode": cfg.get("configured_tariff_mode", tariff_mode if tariff_mode != "dynamic" else None),
             "configured_import_tariff": cfg.get("configured_import_tariff"),
             "configured_tou_periods": list(cfg.get("configured_tou_periods") or []),
@@ -450,11 +586,15 @@ class FinanceEngine:
             "effective_import_tariff_today": active_import_rate if enabled and tariff_mode == "fixed" else None,
             "tou_periods": [{k: v for k, v in item.items() if k not in {"start_minute", "end_minute"}} for item in tou_periods],
             "finance_period_values": reconciled_periods,
+            "history_generation": period_values.get("_generation"),
             "billing_year_start": accounting_year_start(now.date()).isoformat(),
             "financial_outlook": outlook,
-            "finance_meter_audit": getattr(self.analytics, "_ha_finance_meter_audit", {}),
-            "tou_period_values": tou_values if enabled else {},
-            "dynamic_period_values": dynamic_values if enabled else {},
+            "finance_meter_audit": (
+                getattr(self._history_inputs[1], "_ha_finance_meter_audit", {}) or {}
+                if getattr(self, "_history_inputs", None) else getattr(self.analytics, "_ha_finance_meter_audit", {})
+            ),
+            "tou_period_values": {key: value for key, value in tou_values.items() if not key.startswith("_")} if enabled else {},
+            "dynamic_period_values": {key: value for key, value in dynamic_values.items() if not key.startswith("_")} if enabled else {},
             "dynamic_prices": [{"start": x["start"].isoformat(), "end": x["end"].isoformat(), "price_per_kwh": x["price_per_kwh"], "price": x.get("price")} for x in dynamic_slots],
             "dynamic_source": cfg.get("dynamic_source"),
             "dynamic_input_unit": cfg.get("dynamic_input_unit"),
@@ -482,7 +622,7 @@ class FinanceEngine:
             "net_benefit_today": reconciled_today.get("net_benefit"),
             "system_payback": system_payback,
             "device_costs": devices, "data_confidence": confidence,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": now.astimezone(timezone.utc).isoformat(),
             "solar_period_complete": solar_period_complete,
             "finance_evidence_audit": finance_evidence_audit,
             "assumptions": (
