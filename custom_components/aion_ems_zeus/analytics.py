@@ -7112,12 +7112,23 @@ class DeviceAnalyticsEngine:
                 # unavailable. Clamp to the actual query time (never +1 min).
                 runtime_today_seconds = 0.0
                 observed_today_seconds = 0.0
+                today_state_intervals = []
                 if normalized:
+                    first = min(normalized[0][0], end_utc)
+                    if first > today_start_utc:
+                        today_state_intervals.append({
+                            "start": today_start_utc.isoformat(), "end": first.isoformat(),
+                            "state": "unknown",
+                        })
                     for index, (stamp, value) in enumerate(normalized):
                         next_stamp = normalized[index + 1][0] if index + 1 < len(normalized) else end_utc
                         left = max(stamp, today_start_utc)
                         right = min(next_stamp, end_utc)
                         seconds = max(0.0, (right - left).total_seconds())
+                        if seconds:
+                            today_state_intervals.append({
+                                "start": left.isoformat(), "end": right.isoformat(), "state": value,
+                            })
                         if value in {"on", "off"}:
                             observed_today_seconds += seconds
                         if value == "on":
@@ -7284,6 +7295,7 @@ class DeviceAnalyticsEngine:
                         {"at": stamp.isoformat(), "state": value}
                         for stamp, value in transitions if stamp >= today_start_utc
                     ],
+                    "today_state_intervals": today_state_intervals,
                     "starts_today": starts_today,
                     "runtime_today_minutes": runtime_today_minutes,
                     "runtime_today_coverage": runtime_today_coverage,
@@ -8440,6 +8452,7 @@ class DeviceAnalyticsEngine:
                     "cycle_raw_state_count": cycle_evidence.get("raw_state_count"),
                     "cycle_transition_count": cycle_evidence.get("transition_count"),
                     "cycle_today_transitions": cycle_evidence.get("today_transitions") or [],
+                    "compressor_today_state_intervals": cycle_evidence.get("today_state_intervals") or [],
                     # Prefer the mapped binary compressor-state Recorder timeline.
                     # Power-based inference is retained only as fallback and
                     # separately exposed for diagnostic comparison.

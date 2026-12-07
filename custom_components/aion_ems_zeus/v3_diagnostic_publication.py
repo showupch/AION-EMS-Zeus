@@ -69,6 +69,6 @@ def production_evidence(cached):
         },
         "history": [
             {key: row.get(key) for key in ("date_local", "actual_kwh", "v2_kwh")}
-            for row in (comparison.get("paired_history") or [])[-14:]
+            for row in (cached.get("paired_forecast_history") or comparison.get("paired_history") or [])[-14:]
         ],
     }

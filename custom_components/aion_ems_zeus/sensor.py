@@ -1497,6 +1497,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                 "cycle_raw_state_count": hp.get("cycle_raw_state_count"),
                 "cycle_transition_count": hp.get("cycle_transition_count"),
                 "cycle_today_transitions": hp.get("cycle_today_transitions"),
+                "compressor_today_state_intervals": hp.get("compressor_today_state_intervals"),
                 # Compressor power-history authority used by Heat Pump Day Status.
                 # These compact derived fields are intentionally exposed here because
                 # that page consumes the dedicated Heat Pump Intelligence sensor, not
