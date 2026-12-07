@@ -8,17 +8,16 @@
 
 *Monitor. Understand. Forecast. Optimize. Learn.*
 
-An integrated energy management platform bringing together solar production, battery storage, household consumption, EV charging, heating, weather intelligence, adaptive forecasting and energy optimization within Home Assistant.
+An integrated energy management platform bringing together solar production, battery storage, household consumption, EV charging, heat pumps, financial intelligence, weather intelligence, adaptive forecasting and energy optimization within Home Assistant.
 
 [![Latest release](https://img.shields.io/github/v/release/showupch/AION-EMS-Zeus?label=stable%20release)](https://github.com/showupch/AION-EMS-Zeus/releases/latest)
 [![GitHub stars](https://img.shields.io/github/stars/showupch/AION-EMS-Zeus?style=flat)](https://github.com/showupch/AION-EMS-Zeus/stargazers)
 [![Issues](https://img.shields.io/github/issues/showupch/AION-EMS-Zeus)](https://github.com/showupch/AION-EMS-Zeus/issues)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Research](https://img.shields.io/badge/research-active-blue)
-![Adaptive Learning](https://img.shields.io/badge/adaptive%20learning-active-blue)
-![Forecast Authority](https://img.shields.io/badge/forecast%20authority-V2-brightgreen)
+![Adaptive Learning](https://img.shields.io/badge/adaptive%20learning-supported-blue)
 
-**[Installation](#installation)** · **[Features](#what-zeus-does)** · **[Forecast Intelligence](#forecast-intelligence)** · **[Development Status](#development-status)** · **[Latest Release](https://github.com/showupch/AION-EMS-Zeus/releases/latest)**
+**[Installation](#installation)** · **[Features](#what-zeus-does)** · **[Finance Intelligence](#finance-intelligence)** · **[Forecast Intelligence](#forecast-intelligence)** · **[Latest Release](https://github.com/showupch/AION-EMS-Zeus/releases/latest)**
 
 </div>
 
@@ -26,7 +25,7 @@ An integrated energy management platform bringing together solar production, bat
 
 ## What is Zeus?
 
-**AION EMS Zeus** is a free, open-source Home Assistant integration designed to bring energy monitoring, management, analysis, forecasting, adaptive learning and intelligent decision-support tools together in a unified platform.
+**AION EMS Zeus** is a free, open-source Home Assistant integration designed to bring energy monitoring, management, financial analysis, forecasting, adaptive learning and intelligent decision support together in a unified platform.
 
 Zeus is designed for modern residential energy systems combining:
 
@@ -37,10 +36,13 @@ Zeus is designed for modern residential energy systems combining:
 - Heat pumps and domestic hot water.
 - Smart switches and controllable electrical loads.
 - Local weather stations and weather forecast providers.
+- Electricity tariffs and energy financial management.
 
-Rather than simply displaying energy measurements, Zeus aims to help users understand how their energy system behaves, anticipate future energy availability and make better use of locally generated solar energy.
+Rather than simply displaying energy measurements, Zeus helps users understand how their energy system behaves, what their energy is worth, anticipate future energy availability and make better use of locally generated solar energy.
 
-Zeus works with compatible entities exposed to Home Assistant, independently of specific hardware manufacturers. Available functionality depends on the configured devices, sensors, integrations and permissions.
+Zeus works with compatible entities exposed to Home Assistant, independently of specific hardware manufacturers.
+
+Available functionality depends on configured devices, sensors, integrations and permissions.
 
 **Observe → Learn → Predict → Recommend → Verify → Improve**
 
@@ -48,53 +50,185 @@ Zeus works with compatible entities exposed to Home Assistant, independently of 
 
 Zeus is an independent community project and is not an official Home Assistant Core integration.
 
+---
+
 ## What Zeus does
 
 | Area | Functionality |
 | --- | --- |
-| ☀️ **Solar & energy flow** | Live PV production, household consumption, grid import/export and battery energy flows |
-| 🔋 **Battery management** | State of charge, charging/discharging activity, energy history, battery projections and planning verification |
-| 🚗 **EV charging** | Charger activity, individual charger monitoring and energy management |
-| 🔌 **Switch Hub** | Configurable electrical loads and solar surplus-based device management |
-| 🌡️ **Heat pump** | Electrical and thermal measurements, consumption analysis, COP and efficiency insights |
-| 🚿 **Domestic hot water** | DHW monitoring and energy management with compatible entities |
-| ⚡ **Grid management** | Import/export monitoring, energy balance and grid dependency analysis |
-| 🏠 **Household consumption** | Live consumption, historical analysis and demand forecasting |
-| 📈 **Statistics V2** | Daily, weekly, monthly and yearly energy statistics |
-| 🌦️ **Weather intelligence** | Weather forecasts, solar irradiance, local weather station measurements and provider analysis |
-| ☀️ **Solar forecasting** | Weather-informed solar production forecasts and multi-array modelling |
-| 📊 **Forecast versus Reality** | Historical comparison of predicted and measured energy performance |
-| 🧠 **Adaptive forecast learning** | Evidence collection, historical evaluation and prospective shadow validation |
-| 🎯 **Energy planning** | Solar surplus windows, battery projections and device suitability analysis |
-| 💰 **Energy finance** | Energy costs, tariffs, savings and energy-value analysis |
-| 🧠 **Energy Intelligence** | Energy observations, data-quality checks, learning diagnostics and decision support |
-| 🤖 **Zeus Copilot** | Intelligent assistance, energy insights and evidence-based explanations |
-| 🕒 **Activity timeline** | Recent energy system and device activity |
-| 🖥️ **Command Center & kiosk** | Unified energy monitoring, dedicated kiosk display and individual PV DC array visualization |
+| ☀️ Solar & energy flow | Live PV production, household consumption, grid import/export and battery energy flows |
+| 🔋 Battery Intelligence | Battery status, charging/discharging analysis, financial contribution and energy projections |
+| 🚗 EV charging | Individual charger monitoring, consumption and energy management |
+| 🔌 Switch Hub | Configurable electrical loads and solar surplus-based device management |
+| ♨️ Heat Pump Intelligence | Electrical and thermal measurements, COP, efficiency, compressor activity and runtime analysis |
+| 🚿 Domestic hot water | DHW monitoring, consumption and financial analysis |
+| ⚡ Grid management | Import/export monitoring, energy balance and grid dependency analysis |
+| 🏠 Household consumption | Live consumption, historical analysis and demand forecasting |
+| 📈 Energy Analytics | Daily, weekly, monthly and yearly energy statistics |
+| 🌦️ Weather Intelligence | Weather forecasts, solar irradiance and local weather measurements |
+| ☀️ Forecast Intelligence | Weather-informed solar production forecasting and multi-array research |
+| 📊 Forecast versus Reality | Historical comparison of predicted and measured energy production |
+| 🧠 Adaptive Learning | Evidence collection, historical evaluation and prospective shadow validation |
+| 🎯 Energy Planning | Solar surplus windows, battery projections and device suitability analysis |
+| 💰 Finance Intelligence | Energy costs, tariffs, export revenue and financial performance |
+| 📉 System Payback | Investment analysis, indicative payback and estimated investment recovery |
+| 🔌 Device Economics | Individual device consumption and financial attribution |
+| 🧠 Energy Intelligence | Observations, data-quality checks, learning diagnostics and decision support |
+| 🤖 Zeus Copilot | Intelligent assistance and evidence-based explanations |
+| 🕒 Day Status | Daily energy, financial and equipment activity summaries |
+| 🖥️ Command Center & Kiosk | Unified energy visualization and dedicated kiosk interface |
 
 Feature availability depends on the configured Home Assistant entities and equipment.
 
 ---
 
-## Current Releases
+## Latest Stable Release
 
-| Version | Release status |
-| --- | --- |
-| **[v16.1.0](https://github.com/showupch/AION-EMS-Zeus/releases/tag/v16.1.0)** | 🟢 Current public stable release — recommended |
-| **v16.0.716** | Previous public stable release |
-| **RC4.4** | Final independently verified development checkpoint for v16.1.0 |
+The latest public stable release is recommended for regular installations.
 
-### ⚡ v16.1.0 — Next Generation Forecast Intelligence
+[![Latest stable release](https://img.shields.io/github/v/release/showupch/AION-EMS-Zeus?label=download%20latest%20release&style=for-the-badge)](https://github.com/showupch/AION-EMS-Zeus/releases/latest)
 
-**Released: 6 December 2026**
+Detailed release notes, improvements, compatibility information and installation packages are available through [GitHub Releases](https://github.com/showupch/AION-EMS-Zeus/releases).
 
-Version 16.1.0 introduces a new integrated Forecast experience, adaptive forecast learning infrastructure, historical measurement qualification, improved forecast verification and enhanced Energy Intelligence.
+---
 
-The release successfully completed comprehensive independent verification and production installation acceptance.
+## Finance Intelligence
 
-Forecast V2 remains the official operating forecast while adaptive forecasting collects and evaluates real-world evidence.
+Understanding energy consumption is only part of intelligent energy management. Understanding its financial impact is equally important.
 
-[Download the latest stable release](https://github.com/showupch/AION-EMS-Zeus/releases/latest)
+Finance Intelligence brings energy measurements, electricity tariffs, historical accounting and investment analysis together.
+
+### Financial analysis
+
+- Grid electricity costs.
+- Solar self-consumption value.
+- Battery energy contribution.
+- Export revenue.
+- Standing electricity charges.
+- Net grid expenditure.
+- Covered gross avoided import costs.
+- Grid-only cost comparisons.
+- Historical financial charts and tables.
+- Daily, monthly, yearly and historical financial analysis.
+- Automatic financial updates based on available completed measurement periods.
+
+### Tariff management
+
+Zeus supports configurable electricity pricing, including:
+
+- Fixed electricity tariffs.
+- Time-of-use tariffs.
+- Day and night electricity rates.
+- Export compensation.
+- Standing charges.
+- Historical tariff versions.
+- Configurable accounting start dates.
+
+Historical tariff records allow financial calculations to respect the electricity prices applicable to the evaluated period.
+
+### System Payback
+
+System Payback helps users understand the estimated financial performance of their energy investments.
+
+Available information includes:
+
+- Total net investment.
+- Estimated annual financial benefit.
+- Indicative payback period.
+- Estimated break-even date.
+- Estimated recovered investment value.
+- Qualified measurement days.
+- Seasonal financial projections.
+
+Investment configuration can include installation costs, subsidies, maintenance costs and commissioning dates.
+
+Indicative investment estimates are clearly distinguished from verified financial results.
+
+### Financial integrity
+
+Zeus distinguishes between:
+
+- Measured energy.
+- Proportional energy attribution.
+- Partially covered financial values.
+- Estimated financial benefits.
+- Verified financial results.
+
+Incomplete evidence is not presented as a guaranteed saving or a fabricated zero.
+
+Financial estimates depend on measurement quality, tariff configuration, historical coverage and the physical boundaries of the energy system.
+
+---
+
+## Heat Pump Intelligence
+
+Heat Pump Intelligence provides a dedicated view of heating system operation, energy consumption and efficiency.
+
+### Monitoring and analysis
+
+- Electrical input power and energy.
+- Thermal output power and energy.
+- Live coefficient of performance (COP).
+- Historical COP analysis.
+- Heating operation status.
+- Compressor activity.
+- Compressor speed where available.
+- Heating and compressor runtime.
+- Starts, stops and operating cycles.
+- Daily activity timelines.
+- Outdoor temperature.
+- Domestic hot water operation.
+- Heating and DHW financial analysis.
+
+Heating activity and compressor activity are evaluated independently where suitable measurements are available.
+
+Activity timelines support operation continuing across midnight and distinguish known operating states from unavailable measurement periods.
+
+Zeus supports compatible heat pump entities exposed through Home Assistant rather than requiring a specific equipment manufacturer.
+
+The accuracy of operating statistics depends on the semantics and quality of the mapped sensors.
+
+---
+
+## Battery Intelligence
+
+Battery Intelligence helps users understand the role of energy storage within their household energy system.
+
+Available functionality includes:
+
+- Battery state of charge.
+- Charging and discharging power.
+- Historical charging and discharging energy.
+- Battery contribution to household consumption.
+- Estimated financial contribution.
+- Registered-device battery attribution.
+- Battery energy projections.
+- Energy planning and forecast comparisons.
+
+Measured battery energy and estimated device-level allocations are clearly distinguished.
+
+Financial allocations are designed to respect site-level energy and accounting boundaries.
+
+---
+
+## Device Economics
+
+Zeus can provide individual energy and financial analysis for registered electrical devices.
+
+Depending on available measurements, this includes:
+
+- Device electricity consumption.
+- Estimated solar energy contribution.
+- Estimated battery energy contribution.
+- Estimated grid electricity contribution.
+- Covered electricity costs.
+- Covered gross avoided import costs.
+- Historical device energy analysis.
+- Portfolio-level financial reconciliation.
+
+Device-level energy allocations are estimates where direct source measurements are unavailable.
+
+Zeus is designed to prevent double counting of financial benefits across registered devices.
 
 ---
 
@@ -106,45 +240,26 @@ Reliable forecasts can support better decisions about battery charging, EV charg
 
 ### Integrated Forecast interface
 
-Introduced in v16.1.0, the new Forecast interface combines:
+The Forecast interface brings together:
 
 - Seven-day solar production forecasting.
 - Weather information and solar irradiance.
-- Home consumption forecasting.
+- Household consumption forecasting.
 - Forecast versus Reality analysis.
 - Historical forecast accuracy evaluation.
 - Adaptive learning progression.
 - Evidence availability and validation status.
 - Weather provider attribution.
 - Multi-array photovoltaic configurations.
+- Battery projections.
+- Expected solar surplus.
+- Energy planning information.
 
 The interface provides a unified view of expected production, measured performance and forecast learning.
-
-### Forecast engines
-
-Zeus maintains a multi-engine forecasting research architecture that allows different forecasting approaches to be evaluated independently.
-
-| Engine | Description | Role |
-| --- | --- | --- |
-| **Forecast V2** | Existing operational solar production forecast | Production |
-| **V3 Meteo 1** | Physical solar forecasting using the first meteorological data source | Research |
-| **V3 Meteo 2** | Physical solar forecasting using the second meteorological data source | Research |
-| **Adaptive V5** | Guarded multi-provider adaptive forecasting with conservative fallback strategies | Research |
-| **Intelligent Physical V2** | Advanced physical PV modelling using radiation, array geometry and thermal weather conditions | Research |
-
-The research engines are not automatically authorized to replace Forecast V2 or control electrical equipment.
 
 ### Weather provider architecture
 
 Zeus is designed around a flexible meteorological data architecture rather than relying exclusively on one national or international weather service.
-
-The research architecture uses the following generic provider designations:
-
-- **Meteo 1** — First meteorological data source.
-- **Meteo 2** — Second meteorological data source.
-- **Local Weather Station** — Optional measured environmental conditions.
-
-Users may have different weather providers depending on their geographical location, country and available Home Assistant integrations.
 
 Depending on provider capabilities, Zeus can use:
 
@@ -155,8 +270,11 @@ Depending on provider capabilities, Zeus can use:
 - Wind speed.
 - Precipitation.
 - Weather conditions.
+- Local weather station measurements.
 
-Provider compatibility depends on the available forecast fields, units, timestamp conventions and integration support.
+Users may have different weather providers depending on their geographical location, country and available Home Assistant integrations.
+
+Provider compatibility depends on available forecast fields, units, timestamp conventions and integration support.
 
 Two integrations using the same underlying weather data are not treated as independent meteorological evidence.
 
@@ -164,7 +282,7 @@ Two integrations using the same underlying weather data are not treated as indep
 
 Real photovoltaic installations are rarely identical.
 
-Zeus supports research into physical solar forecasting that considers individual PV array characteristics, including:
+Zeus supports research into physical solar forecasting that considers:
 
 - Installed PV capacity.
 - Array orientation and azimuth.
@@ -177,7 +295,7 @@ Zeus supports research into physical solar forecasting that considers individual
 - Estimated module temperature.
 - Individual array performance.
 
-This architecture supports installations with multiple roof orientations and different PV array configurations.
+This architecture supports installations with multiple roof orientations and different photovoltaic array configurations.
 
 ---
 
@@ -195,7 +313,7 @@ The adaptive learning architecture includes:
 
 - Persistent forecast evidence.
 - Frozen pre-day predictions.
-- Verified Home Assistant Recorder measurements.
+- Qualified Home Assistant Recorder measurements.
 - Historical forecast evaluation.
 - Prospective shadow forecast validation.
 - Measurement provenance and evidence qualification.
@@ -204,88 +322,72 @@ The adaptive learning architecture includes:
 - Conservative fallback strategies.
 - Protected forecast authority.
 
-### Learning and promotion requirements
+### Learning and validation
 
 Adaptive forecast promotion is governed by strict validation and authority safeguards.
 
-| Requirement | Minimum evidence |
-| --- | --- |
-| Paired learning days | 21 qualified days |
-| Prospective scored days | 7 qualified days |
-| Measurement evidence | Valid and qualified |
-| Forecast evidence | Eligible and captured before the evaluated period |
-| Promotion safeguards | All applicable checks must pass |
-| Operational reference | Forecast V2 |
+The evaluation process considers:
 
-Meeting the minimum day counts does not automatically authorize promotion.
+- Sufficient qualified learning days.
+- Consecutive prospective validation days.
+- Valid measurement evidence.
+- Forecasts captured before the evaluated period.
+- Measurement and forecast coverage.
+- Demonstrated forecasting improvement.
+- Applicable confidence and safety requirements.
+- Explicit production authorization.
+
+Meeting minimum evidence requirements does not automatically authorize promotion.
 
 Calendar days without sufficient measurement or forecast evidence do not count as qualified learning days.
 
-**Forecast V2 remains the official operating forecast.**
-
 Adaptive learning and shadow evaluation do not automatically change battery strategies, device controls or existing automation authority.
+
+The currently authorized production forecast remains in operation until an alternative has successfully completed the applicable validation and authorization process.
 
 Improved adaptive forecast accuracy must be demonstrated through real-world validation.
 
 ---
 
-## Forecast Research Lab
+## Forecast Research
 
-The Forecast Research Lab provides an administrator-only environment for analysing and validating solar forecasting performance.
+Zeus maintains a protected forecasting research environment for evaluating alternative forecasting approaches.
 
-Its purpose is to determine whether more advanced forecasting methods can deliver measurable improvements over the existing production forecast.
+Its purpose is to determine whether more advanced forecasting methods can deliver measurable improvements over the authorized production forecast.
 
-The public Forecast interface presents operational forecasting and learning diagnostics, while detailed research functionality remains isolated from ordinary device-control decisions.
+Research areas include:
 
-### Research capabilities
+- Physical photovoltaic modelling.
+- Meteorological provider comparison.
+- Historical forecast evaluation.
+- Weather regime analysis.
+- Adaptive forecast correction.
+- Forecast uncertainty.
+- Individual photovoltaic array analysis.
+- Prospective forecast validation.
 
-| Research module | Purpose |
-| --- | --- |
-| **Historical evidence inventory** | Identify available measurements and eligible forecast comparisons |
-| **Weather regime classification** | Analyse clear-sky, partly cloudy, overcast, fog and twilight conditions |
-| **Provider accuracy analysis** | Compare independent weather forecasts against measured solar radiation |
-| **Adaptive provider weighting** | Investigate evidence-based weather provider weighting |
-| **Physical calibration** | Evaluate individual PV array performance against comparable physical predictions |
-| **Raw DC forecasting** | Archive geometry-tagged hourly DC production predictions |
-| **Kalman bias estimation** | Investigate experimental estimation of systematic forecast errors |
-| **Forecast uncertainty** | Analyse provider disagreement and forecast scenario ranges |
-| **Forward validation** | Compare forecasts captured before the target day against actual solar production |
+Detailed research functionality remains separated from ordinary device-control decisions.
 
 Research capabilities do not imply authorization for automatic production deployment.
 
-### Persistent research archives
+### Forecast accuracy metrics
 
-Zeus maintains dedicated research archives for:
+Forecasting performance is evaluated using established statistical metrics.
 
-- Hourly weather forecasts.
-- Local solar irradiance measurements.
-- Weather provider forecast errors.
-- Daily solar production forecasts.
-- Actual daily solar production.
-- Individual PV array DC measurements.
-- Raw DC forecast predictions.
-- Matched forecast-to-measurement comparisons.
+| Metric | Description |
+| --- | --- |
+| MAE | Mean Absolute Error |
+| RMSE | Root Mean Square Error |
+| Bias | Systematic overprediction or underprediction |
+| Skill Score | Performance relative to the reference forecast |
+| Matched Days | Number of eligible daily forecast comparisons |
+| Common Evaluation Days | Identical dates available for comparing forecast approaches |
 
-Historical evidence is preserved across normal Home Assistant restarts and integration upgrades, subject to configured archive retention policies.
+Provider scenario ranges are not statistical confidence or prediction intervals.
 
 Forecast revisions are not treated as independent validation samples.
 
 Missing historical forecasts are not reconstructed and presented as genuine prospective predictions.
-
-### Forecast accuracy metrics
-
-Forecasting performance is evaluated using established statistical metrics:
-
-| Metric | Description |
-| --- | --- |
-| **MAE** | Mean Absolute Error |
-| **RMSE** | Root Mean Square Error |
-| **Bias** | Systematic overprediction or underprediction |
-| **Skill Score** | Forecast performance relative to the production V2 reference |
-| **Matched Days** | Number of eligible daily forecast comparisons |
-| **Common Evaluation Days** | Identical dates available for comparing multiple forecast engines |
-
-Provider scenario ranges are not statistical confidence or prediction intervals.
 
 A forecast must be evaluated against real measurements before its accuracy can be established.
 
@@ -295,31 +397,20 @@ A forecast must be evaluated against real measurements before its accuracy can b
 
 Zeus follows an evidence-driven approach to energy measurements and historical analysis.
 
-Version 16.1.0 introduces comprehensive measurement qualification across historical energy comparisons and forecast diagnostics.
-
 ### Measurement principles
 
 - Missing measurements are not treated as genuine zero readings.
 - Valid measured zeros are preserved.
 - Invalid or unavailable measurements are withheld from comparisons.
 - Historical comparisons require sufficient measurement provenance.
-- Forecast errors require both valid forecast and actual measurement operands.
-- Unavailable accuracy is not displayed as 0%.
-- Ambiguous legacy records remain stored but may be excluded from diagnostic comparisons.
+- Forecast errors require valid forecast and actual measurement operands.
+- Unavailable accuracy is not displayed as zero accuracy.
+- Ambiguous legacy records may be excluded from diagnostic comparisons.
 - Incomplete Recorder source sets cannot qualify as complete measurement evidence.
+- Partial financial coverage is clearly identified.
+- Unsupported financial results remain unavailable.
 
-### Example
-
-| Forecast | Actual measurement | Forecast error |
-| --- | --- | --- |
-| 10 kWh | 8 kWh | −2 kWh |
-| 10 kWh | Confirmed 0 kWh | −10 kWh |
-| 10 kWh | Unavailable | Unavailable |
-| Unavailable | 8 kWh | Unavailable |
-
-Existing historical records and learning archives are preserved.
-
-The objective is not to maximize the number of available comparisons, but to ensure that the comparisons Zeus presents are supported by evidence.
+The objective is not to maximize the number of available calculations, but to ensure that the results Zeus presents are supported by evidence.
 
 ---
 
@@ -327,7 +418,7 @@ The objective is not to maximize the number of available comparisons, but to ens
 
 Energy Intelligence brings together observations, diagnostics, forecast evidence and learning progression.
 
-Depending on the available measurements and configuration, Zeus can provide insights into:
+Depending on available measurements and configuration, Zeus can provide insights into:
 
 - Solar production and consumption patterns.
 - Energy balance.
@@ -343,9 +434,11 @@ Zeus Copilot provides intelligent assistance and explanations based on available
 
 Recommendations and diagnostic results remain subject to measurement quality and evidence availability.
 
+Technical information is presented through dedicated diagnostics where applicable, keeping operational interfaces focused and accessible.
+
 ---
 
-## Statistics V2
+## Energy Analytics
 
 The Energy Analytics Center provides historical analysis across the connected energy system.
 
@@ -358,10 +451,32 @@ Available functionality includes:
 - Heating and DHW thermal energy.
 - Heat pump electrical consumption.
 - COP and compressor performance.
-- Energy costs and savings estimates.
+- Energy costs and estimated financial benefits.
 - Forecast accuracy and historical comparisons.
 
 Historical analysis uses Home Assistant measurements and Recorder data where applicable.
+
+---
+
+## Day Status
+
+Day Status provides a consolidated view of daily energy system operation.
+
+Depending on the configured installation, users can review:
+
+- Solar production.
+- Household consumption.
+- Grid import and export.
+- Battery activity.
+- Financial performance.
+- Heat pump operation.
+- Compressor activity.
+- Device activity.
+- Energy and operating timelines.
+
+Financial information distinguishes completed pricing periods from live energy measurements.
+
+Unavailable or partially covered calculations are clearly identified.
 
 ---
 
@@ -380,16 +495,9 @@ The Zeus Command Center provides a unified visualization of the home's energy ec
 - Weather and forecast information.
 - Energy activity timeline.
 
-Version 16.1.0 includes dynamic PV DC array visualization with internal scrolling for larger array configurations.
+The dedicated kiosk interface is designed for continuous energy monitoring on larger displays.
 
-The kiosk interface was independently verified at:
-
-| Resolution | Verification |
-| --- | --- |
-| 1280 × 720 | Passed |
-| 1920 × 1080 | Passed |
-
-Configurations with three and twelve PV arrays were tested, including live updates, mixed measurement units, unavailable sensors and genuine zero readings.
+Responsive interfaces support desktop and mobile access, while dedicated kiosk layouts are designed for landscape displays.
 
 ---
 
@@ -406,7 +514,7 @@ This includes investigating smarter decisions about:
 - When to heat domestic hot water.
 - When to activate flexible electrical loads.
 - How to reduce unnecessary grid imports.
-- How to improve the utilization of locally generated solar energy.
+- How to improve utilization of locally generated solar energy.
 - How to reduce energy costs without compromising household comfort.
 
 The objective is not simply to introduce more algorithms, but to establish whether intelligent energy management can provide measurable benefits under real operating conditions.
@@ -415,131 +523,95 @@ Experimental research outputs are not automatically applied to production contro
 
 ---
 
-## Engineering & Independent Verification
+## Engineering & Quality Assurance
 
-AION EMS Zeus v16.1.0 underwent comprehensive independent verification using OpenAI Codex, together with production installation testing.
+AION EMS Zeus follows an evidence-driven engineering and release process.
 
-### Final release verification
+Development combines automated regression testing, independent verification using OpenAI Codex and real-world Home Assistant installation testing.
 
-| Verification area | Result |
-| --- | --- |
-| Python regression | 544 passed |
-| Python subtests | 51 passed |
-| Frontend regression | 20 passed |
-| Isolated backend cases | 10 passed |
-| Upgrade paths | 5 passed |
-| Home Assistant Core 2026.12.0 | Passed |
-| Fresh installation | Passed |
-| Restart and reload | Passed |
-| Administrator access | Passed |
-| Recorder measurement qualification | Passed |
-| MWh normalization | Passed |
-| Historical data preservation | Passed |
-| SQLite concurrency | Passed |
-| Forecast authority safeguards | Passed |
-| Adaptive promotion safeguards | Passed |
-| Package integrity | 254 members verified |
-| Production installation acceptance | Passed |
+Verification includes, where applicable:
 
-The final independently verified development checkpoint was RC4.4.
+- Python backend regression testing.
+- Frontend regression testing.
+- Isolated backend verification.
+- Home Assistant compatibility testing.
+- Fresh installation and upgrade testing.
+- Restart, reload and startup testing.
+- Desktop and mobile interface verification.
+- Recorder measurement qualification.
+- Energy unit normalization.
+- Historical data preservation.
+- Database integrity and SQLite concurrency.
+- Forecast authority safeguards.
+- Adaptive promotion safeguards.
+- Financial reconciliation.
+- Package integrity and checksum verification.
+- Production installation acceptance.
 
-### Database performance
+[![Hassfest](https://github.com/showupch/AION-EMS-Zeus/actions/workflows/hassfest.yaml/badge.svg)](https://github.com/showupch/AION-EMS-Zeus/actions)
+[![GitHub Actions](https://img.shields.io/github/actions/workflow/status/showupch/AION-EMS-Zeus/validate.yaml?label=validation)](https://github.com/showupch/AION-EMS-Zeus/actions)
 
-The populated Forecast Lab benchmark included:
+Release-specific verification results are documented in the corresponding [GitHub release notes](https://github.com/showupch/AION-EMS-Zeus/releases).
 
-- 1,200 forecast archive captures.
-- 403,200 historical weather records.
+### Database integrity and performance
 
-| Metric | Final benchmark |
-| --- | --- |
-| Cached publication median | 0.007 ms |
-| Cached publication p95 | 0.008 ms |
-| Cached publication maximum | 0.053 ms |
-| Performance acceptance limit | 50 ms |
-| Native Recorder query median | 4.120 ms |
-| Native Recorder query maximum | 6.229 ms |
+Zeus is designed to preserve historical evidence and maintain efficient operation within Home Assistant.
 
-SQLite contention testing verified committed reads, duplicate prevention, bounded lock handling and recovery without evidence loss.
+Development and verification consider:
 
-These results describe controlled verification workloads and are not guaranteed performance figures for every Home Assistant installation.
+- Bounded historical data retrieval.
+- Database transaction integrity.
+- Duplicate prevention.
+- Concurrent database access.
+- Bounded lock handling.
+- Recovery after interruptions.
+- Historical evidence retention.
+- Non-blocking database operations where applicable.
+
+Performance depends on installation size, hardware, Recorder configuration and available system resources.
 
 ---
 
 ## Development Status
 
-### Public stable observation phase — December 2026 / January 2027
+AION EMS Zeus is actively developed and maintained.
 
-Following extensive development, testing and independent verification, AION EMS Zeus v16.1.0 was publicly released on **6 December 2026**.
+Development focuses on:
 
-Version 16.1.0 is the protected public stable baseline for the current observation phase.
+- Reliable energy management.
+- Financial transparency.
+- Heat pump and battery intelligence.
+- Improved forecasting.
+- Adaptive learning.
+- Historical data integrity.
+- System stability.
+- Efficient database operations.
+- Clean and accessible user interfaces.
 
-The initial observation period is planned for approximately 30 days.
+### Real-world validation
 
-During this period, Zeus will collect and evaluate:
-
-- Actual daily solar production.
-- Independent meteorological forecasts.
-- Local measured solar radiation.
-- Individual PV array measurements.
-- Forecast errors and systematic bias.
-- Weather regime performance.
-- Comparative forecasting accuracy.
-- Adaptive learning progression.
-- Long-term system stability.
-
-Development during this phase will focus on genuine defects and measured evidence rather than unnecessary changes.
-
-### Observation roadmap
-
-| Date | Milestone |
-| --- | --- |
-| 6 December 2026 | Public stable release v16.1.0 |
-| 7 December 2026 | Initial overnight production review |
-| 13 December 2026 | First weekly observation review |
-| 20 December 2026 | Two-week learning review |
-| 27 December 2026 | Three-week learning review |
-| 5 January 2027 | Initial 30-day observation review |
-
-All evaluation dates are provisional and depend on sufficient eligible measurements.
-
-### Research validation requirements
-
-The research architecture uses evidence requirements appropriate to each evaluation area.
-
-| Research area | Initial evidence requirement |
-| --- | --- |
-| Weather provider evaluation | 50 matched daylight hours across at least 10 distinct days |
-| Weather regime evaluation | At least 20 eligible hours for a specific regime |
-| Physical calibration | Comparable raw DC forecasts and verified measurement evidence |
-| Kalman bias estimation | At least 50 eligible observations across 10 distinct days |
-| Extended daily forecast research | At least 30 eligible paired evaluation days |
-
-These research evaluation targets are separate from the minimum adaptive promotion requirements.
-
-Meeting initial evidence requirements does not automatically establish statistical significance or authorize production deployment.
-
-### Why real-world validation matters
+Zeus evaluates forecasting and learning performance using real-world evidence collected across different installations, weather conditions, seasons and photovoltaic configurations.
 
 More sophisticated algorithms do not automatically mean better forecasts.
 
-Early experimental comparisons demonstrated that the existing operational Forecast V2 can outperform more advanced physical forecasting models under certain weather conditions.
+Alternative forecasting approaches must demonstrate measurable improvements before being considered for production integration.
 
-This is precisely why Zeus maintains independent forecast engines and evaluates their performance against real measurements before considering production integration.
+Development priorities are guided by genuine defects, qualified measurements, community feedback and demonstrated improvements.
 
-The long-term objective is to understand which forecasting methods perform best under different weather conditions, geographical locations, seasons and photovoltaic installation configurations.
+### Production safety policy
 
-### Forecast safety policy
-
-| Capability | Current status |
+| Capability | Policy |
 | --- | --- |
-| Operational Forecast V2 | Active |
-| Adaptive evidence collection | Available and active when enabled |
-| Historical forecast evaluation | Available |
-| Prospective shadow validation | Available |
+| Production forecast | Authorized operational engine |
+| Adaptive evidence collection | Available when enabled |
+| Historical forecast evaluation | Supported |
+| Prospective shadow validation | Supported |
 | Adaptive production promotion | Protected by validation and authority safeguards |
-| Experimental device control | Not authorized |
-| Experimental production forecast replacement | Not authorized by default |
-| Improved adaptive accuracy | Under real-world evaluation |
+| Experimental device control | Not automatically authorized |
+| Experimental forecast replacement | Not automatically authorized |
+| Improved adaptive accuracy | Requires real-world validation |
+
+For current development milestones and release information, see [GitHub Releases](https://github.com/showupch/AION-EMS-Zeus/releases).
 
 ---
 
@@ -571,13 +643,16 @@ See [HACS setup notes](HACS_SETUP.md) for additional installation details.
 
 1. Back up Home Assistant.
 2. Open HACS.
-3. Update AION EMS Zeus to the latest stable version.
+3. Update AION EMS Zeus to the latest stable release.
 4. Restart Home Assistant.
-5. Verify the Zeus dashboard and configured energy inputs.
+5. Refresh your browser if necessary.
+6. Verify the Zeus dashboard and configured energy inputs.
 
-Existing configuration entries, entity mappings and learning history are preserved during normal upgrades.
+Existing configuration entries, entity mappings, historical financial records and learning history are preserved during normal upgrades.
 
-No database reset is required.
+No database reset is required during normal updates.
+
+Always review the corresponding release notes for any special upgrade requirements.
 
 ### Manual installation
 
@@ -589,7 +664,7 @@ Extract the integration into:
 
 The integration directory must contain `manifest.json`, `__init__.py` and the remaining integration files.
 
-Restart Home Assistant and add **AION EMS Zeus** under **Settings → Devices & services**.
+Restart Home Assistant and add **AION EMS Zeus** under **Settings → Devices & services** if it is not already configured.
 
 **Important:**
 
@@ -601,20 +676,20 @@ Restart Home Assistant and add **AION EMS Zeus** under **Settings → Devices & 
 
 ---
 
-## Getting started
+## Getting Started
 
 After installation:
 
-1. **Map your source entities** for solar production, household consumption, grid import/export and any battery, EV charger or heat pump devices.
-2. **Check measurement units.** Live power is typically W or kW; accumulated energy may be Wh, kWh or MWh.
-3. **Verify energy accounting** against the Home Assistant Energy dashboard using identical time periods.
-4. **Configure compatible weather entities** where supported.
-5. **Configure your PV installation geometry**, including individual arrays where applicable.
-6. **Explore the Forecast interface** and available Energy Intelligence diagnostics.
-7. **Enable optional learning and management features deliberately**, verifying their required sensors, permissions and operating limits.
-8. Allow Zeus to collect sufficient real-world evidence before evaluating adaptive forecast performance.
-
-> **Self-consumption and self-sufficiency are different metrics.** Solar self-consumption measures how much generated solar energy stays on site. Self-sufficiency measures how much household demand is supplied without grid imports. Battery flows and sensor selection can affect the accounting.
+1. Map your source entities for solar production, household consumption, grid import/export and any battery, EV charger or heat pump devices.
+2. Check measurement units. Live power is typically W or kW; accumulated energy may be Wh, kWh or MWh.
+3. Verify energy accounting against the Home Assistant Energy dashboard using identical time periods.
+4. Configure compatible weather entities where supported.
+5. Configure your photovoltaic installation geometry, including individual arrays where applicable.
+6. Configure electricity tariffs and the appropriate financial accounting start date.
+7. Configure investment information if you want to use System Payback.
+8. Explore Forecast Intelligence and Energy Intelligence.
+9. Enable optional learning and management features deliberately, verifying their required sensors, permissions and operating limits.
+10. Allow Zeus to collect sufficient real-world evidence before evaluating adaptive forecast performance.
 
 ### Data quality matters
 
@@ -624,36 +699,33 @@ Correct entity mappings, consistent units, valid timestamps and accurate energy 
 
 Always verify unexpected values against their original Home Assistant sensor readings.
 
+> **Self-consumption and self-sufficiency are different metrics.** Solar self-consumption measures how much generated solar energy stays on site. Self-sufficiency measures how much household demand is supplied without grid imports. Battery flows and sensor selection can affect the accounting.
+
 ---
 
-## Stable versus research functionality
+## Stable versus Research Functionality
 
-### 🟢 Stable — v16.1.0
+### 🟢 Stable
 
 The public stable release is recommended for regular installations.
 
-It includes the integrated Forecast interface, adaptive learning infrastructure, qualified historical comparisons and protected research functionality.
+[Download the latest stable release](https://github.com/showupch/AION-EMS-Zeus/releases/latest)
 
-Forecast V2 remains the operational production forecast engine.
+### 🔬 Research
 
-**[Download v16.1.0](https://github.com/showupch/AION-EMS-Zeus/releases/tag/v16.1.0)**
-
-### 🔬 Forecast research
-
-Research functionality evaluates alternative forecasting approaches using historical and prospective evidence.
+Research functionality evaluates alternative forecasting and optimization approaches using historical and prospective evidence.
 
 Research functionality should not be interpreted as a guarantee of improved forecasting accuracy, energy savings or production readiness.
 
-The availability of research infrastructure within a stable release does not mean that experimental forecast engines have been promoted to production authority.
-
-For available downloads and release information, see [GitHub Releases](https://github.com/showupch/AION-EMS-Zeus/releases).
+The availability of research infrastructure within a stable release does not mean that experimental algorithms have been promoted to production authority.
 
 ---
 
-## Safety and scope
+## Safety and Scope
 
 - Zeus depends on Home Assistant sensor data and the quality of entity mappings.
 - Forecasts, monitoring and recommendations do not guarantee energy savings or forecast accuracy.
+- Financial projections do not guarantee investment returns.
 - Device-control capabilities must respect existing Home Assistant permissions and equipment safety constraints.
 - Keep manual control available.
 - Verify critical loads, battery limits and electrical equipment settings independently.
@@ -664,7 +736,7 @@ For available downloads and release information, see [GitHub Releases](https://g
 
 ---
 
-## Troubleshooting and support
+## Troubleshooting and Support
 
 If Zeus values differ from Home Assistant Energy, compare the same date and time range.
 
@@ -680,14 +752,16 @@ Check the mapped entities for:
 - Timestamp and timezone consistency.
 - Recorder history availability.
 - Measurement evidence qualification.
+- Electricity tariffs and accounting boundaries.
+- Heat pump sensor operating-state definitions.
 
-If historical forecast comparisons are unavailable, verify that sufficient valid forecast and measurement evidence exists.
+If historical forecast comparisons or financial results are unavailable, verify that sufficient valid measurement evidence exists.
 
-Unavailable comparisons do not necessarily indicate a system defect.
+Unavailable results do not necessarily indicate a system defect.
 
 When opening an issue, please include:
 
-- AION EMS Zeus version.
+- Installed AION EMS Zeus version.
 - Home Assistant version.
 - Description of the problem.
 - Relevant sensor entity IDs and readings.
@@ -712,10 +786,12 @@ Contributions are welcome, including:
 - Hardware compatibility feedback.
 - Weather provider compatibility feedback.
 - Energy management feature suggestions.
+- Financial analysis feedback.
+- Heat pump compatibility feedback.
 - Forecast validation observations.
 - Real-world learning and stability feedback.
 
-Testing across different countries, climates, photovoltaic configurations and energy systems can provide valuable insights into the future development of Zeus.
+Testing across different countries, climates, photovoltaic configurations and energy systems provides valuable insights into the continued development of Zeus.
 
 Please keep reports focused and include sufficient evidence to distinguish incorrect sensor inputs from calculation or display issues.
 
@@ -728,6 +804,7 @@ If you find AION EMS Zeus useful, consider giving the repository a ⭐ on GitHub
 - [Official Website](https://aion-ems.ch/)
 - [Setup Guide](https://aion-ems.ch/setup-guide/)
 - [Home Assistant Community](https://community.home-assistant.io/t/aion-ems-zeus-energy-management-intelligence-for-home-assistant/1021982)
+- [Latest Stable Release](https://github.com/showupch/AION-EMS-Zeus/releases/latest)
 - [GitHub Releases](https://github.com/showupch/AION-EMS-Zeus/releases)
 - [Issues & Feedback](https://github.com/showupch/AION-EMS-Zeus/issues)
 
@@ -735,7 +812,7 @@ A special thank-you to Colm, Martin, Kaspar and the entire Zeus community for yo
 
 ---
 
-## Project philosophy
+## Project Philosophy
 
 **More sophisticated algorithms do not automatically mean better results.**
 
@@ -747,9 +824,7 @@ AION EMS Zeus follows an evidence-driven development approach:
 
 Our objective is to build an intelligent energy management platform whose decisions are supported by real-world measurements rather than assumptions.
 
-Version 16.1.0 establishes the foundation for the next generation of adaptive forecast intelligence.
-
-The next phase is not about adding more intelligence. It is about proving that the intelligence we have developed actually works.
+From understanding where your energy goes to understanding what your energy is worth.
 
 **AION — Adaptive Intelligence & Optimization Network**
 
@@ -769,22 +844,21 @@ Independent community project; not officially affiliated with Home Assistant or 
 
 # ⚡ AION EMS Zeus
 
-**Next Generation Forecast Intelligence**
+**Next Generation Energy Intelligence**
 
-**Energy Management. Physical Modelling. Adaptive Intelligence.**
+**Energy Management. Financial Intelligence. Adaptive Learning.**
 
 *Built for the Home Assistant energy community.*
 
 **Monitor today. Understand tomorrow. Optimize with evidence.**
 
-![Stable](https://img.shields.io/badge/stable-v16.1.0-brightgreen)
-![Learning](https://img.shields.io/badge/adaptive%20learning-active-blue)
-![Authority](https://img.shields.io/badge/production%20forecast-V2-brightgreen)
-![Verification](https://img.shields.io/badge/verification-passed-brightgreen)
-![Validation](https://img.shields.io/badge/real--world%20validation-in%20progress-blue)
+[![Stable Release](https://img.shields.io/github/v/release/showupch/AION-EMS-Zeus?label=stable&color=brightgreen)](https://github.com/showupch/AION-EMS-Zeus/releases/latest)
+![Learning](https://img.shields.io/badge/adaptive%20learning-supported-blue)
+![Development](https://img.shields.io/badge/development-active-blue)
+![License](https://img.shields.io/badge/license-MIT-blue)
 
 [Repository](https://github.com/showupch/AION-EMS-Zeus) · [Stable releases](https://github.com/showupch/AION-EMS-Zeus/releases) · [Issues & feedback](https://github.com/showupch/AION-EMS-Zeus/issues)
 
-**VT — 6 December 2026**
+**VT — AION EMS Zeus**
 
 </div>
