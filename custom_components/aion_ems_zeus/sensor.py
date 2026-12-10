@@ -1974,7 +1974,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         SimpleSensor(coordinator, core, "Consumption Battery Dependency Evidence", "consumption_battery_dependency_evidence", "mdi:home-battery-outline", lambda c: c.history.summary().get("status"), lambda c: c.history.recorder_consumption_battery_dependency_evidence()),
         SimpleSensor(coordinator, core, "Consumption Battery Timing Evidence", "consumption_battery_timing_evidence", "mdi:battery-clock-outline", lambda c: c.history.summary().get("status"), lambda c: c.history.recorder_consumption_battery_timing_evidence()),
         SimpleSensor(coordinator, core, "Consumption Battery Coverage Evidence", "consumption_battery_coverage_evidence", "mdi:battery-check-outline", lambda c: c.history.summary().get("status"), lambda c: c.history.recorder_consumption_battery_coverage_evidence()),
-        SimpleSensor(coordinator, core, "Planning Engine", "planning_engine", "mdi:calendar-clock-outline", lambda c: c.planning_engine.recorder_summary().get("status"), lambda c: c.planning_engine.recorder_summary()),
+        PlanningEngineSensor(coordinator, core),
         OptimizationIntelligenceSensor(coordinator, core, "Optimization Intelligence", "optimization_intelligence", "mdi:target", lambda c: c.optimization_intelligence.summary().get("optimization_score") if c.optimization_intelligence.summary().get("optimization_score") is not None else c.optimization_intelligence.summary().get("status"), _optimization_intelligence_attributes),
         SimpleSensor(coordinator, core, "Insight Intelligence", "insight_intelligence", "mdi:lightbulb-alert-outline", lambda c: c.insight_intelligence.summary().get("briefing", {}).get("headline", c.insight_intelligence.summary().get("status")), lambda c: _insight_intelligence_attributes(c)),
         RootCauseRecorderSensor(coordinator, core, "Root Cause Intelligence", "root_cause_intelligence", "mdi:source-branch", lambda c: c.root_cause_intelligence.summary().get("severity", "Information"), lambda c: c.root_cause_intelligence.summary()),
@@ -2102,6 +2102,33 @@ class SimpleSensor(CoordinatorEntity, SensorEntity):
         attrs = self.attrs_fn(self.core) or {}
         return _apply_recorder_guard(self, attrs)
 
+
+class PlanningEngineSensor(SimpleSensor):
+    """Publish the state and attributes from one complete Planning snapshot."""
+
+    def __init__(self, coordinator, core) -> None:
+        super().__init__(coordinator, core, "Planning Engine", "planning_engine",
+                         "mdi:calendar-clock-outline",
+                         lambda c: self._planning_publication().get("status"),
+                         lambda c: self._planning_publication())
+        self._active_publication = None
+        self._publishing = False
+
+    def _planning_publication(self) -> dict[str, Any]:
+        if not self._publishing:
+            return self.core.planning_engine.publication_summary()
+        if self._active_publication is None:
+            self._active_publication = self.core.planning_engine.publication_summary()
+        return self._active_publication
+
+    def _async_write_ha_state(self) -> None:
+        previous = self._publishing, self._active_publication
+        self._publishing = True
+        self._active_publication = None
+        try:
+            super()._async_write_ha_state()
+        finally:
+            self._publishing, self._active_publication = previous
 
 def _array_forward_evidence_attributes(core) -> dict[str, Any]:
     """Compact, independent read-only view of immutable array snapshot evidence.
