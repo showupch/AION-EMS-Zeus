@@ -6,15 +6,41 @@ import logging
 from datetime import timedelta
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import async_track_time_interval, async_track_state_change_event
-from homeassistant.core import callback
+from homeassistant.core import CoreState, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util.file import WriteError
+from homeassistant.util.json import SerializationError
 from homeassistant.util import dt as dt_util
 
 _LOGGER = logging.getLogger(__name__)
 
+class ClimateStorageError(HomeAssistantError):
+    """A climate configuration write could not be committed."""
+
+
+class ClimateScheduleStore(Store):
+    """Use HA storage format and atomic writes, with errors visible to callers."""
+
+    async def async_save(self, data):
+        if self.hass.state is CoreState.stopping:
+            raise ClimateStorageError("Home Assistant is stopping")
+        await super().async_save(data)
+
+    async def _async_write_data(self, data):
+        # HA Store normally logs these exceptions and returns to the caller.
+        try:
+            await super()._async_write_data(data)
+        except (WriteError, SerializationError) as exc:
+            raise ClimateStorageError("Home Assistant storage write failed") from exc
+
+
 class ClimateScheduleManager:
     def __init__(self, hass):
         self.hass = hass
-        self.store = Store(hass, 1, "aion_ems_zeus_climate_schedules")
+        self.store = ClimateScheduleStore(hass, 1, "aion_ems_zeus_climate_schedules", atomic_writes=True)
+        self._save_lock = asyncio.Lock()
+        self._tick_lock = asyncio.Lock()
+        self._stopping = False
         self.visibility_store = Store(hass, 1, "aion_ems_zeus_climate_visibility")
         self.hidden_entities = set()
         self._visibility_lock = asyncio.Lock()
@@ -26,6 +52,7 @@ class ClimateScheduleManager:
         self._manual_override = {}
         self._command_in_flight = set()
         self._expected_ack = {}
+        self._failed_period = {}
         self.last_command_status = {}
 
     async def async_start(self):
@@ -43,8 +70,6 @@ class ClimateScheduleManager:
         data = await self.store.async_load() or {}
         self.schedules = data.get("schedules", {}) if isinstance(data, dict) else {}
         self.control_permissions = data.get("control_permissions", {}) if isinstance(data, dict) else {}
-        for entity_id, schedule in self.schedules.items():
-            self.control_permissions.setdefault(entity_id, bool(schedule.get("enabled")))
         # Restore manual overrides before the first scheduler tick so a restart
         # cannot silently undo a user's thermostat adjustment.
         stored_overrides = data.get("manual_overrides", {}) if isinstance(data, dict) else {}
@@ -57,22 +82,36 @@ class ClimateScheduleManager:
         await self._tick(None)
 
     async def async_stop(self):
+        self._stopping = True
         if self._unsubscribe:
             self._unsubscribe()
             self._unsubscribe = None
         if self._unsubscribe_state:
             self._unsubscribe_state()
             self._unsubscribe_state = None
+        async with self._tick_lock, self._save_lock:
+            # An already submitted thermostat command or storage write must
+            # finish before a reloaded manager takes over.
+            if self._unsubscribe_state:
+                self._unsubscribe_state()
+                self._unsubscribe_state = None
 
-    async def _persist(self):
+    async def _save_configuration(self, schedules, permissions):
         await self.store.async_save({
-            "schedules": self.schedules,
-            "control_permissions": self.control_permissions,
+            "schedules": schedules,
+            "control_permissions": permissions,
             "manual_overrides": {
                 entity_id: list(key) for entity_id, key in self._manual_override.items()
-                if entity_id in self.schedules
+                if entity_id in schedules
             },
         })
+
+    async def _persist_override(self):
+        async with self._save_lock:
+            try:
+                await self._save_configuration(self.schedules, self.control_permissions)
+            except (OSError, ClimateStorageError):
+                _LOGGER.exception("Unable to persist Zeus climate manual override")
 
     async def async_set_hidden(self, entity_id, hidden):
         async with self._visibility_lock:
@@ -93,8 +132,12 @@ class ClimateScheduleManager:
     async def async_set_control(self, entity_id, allowed):
         if entity_id not in self.hass.states.async_entity_ids("climate"):
             raise ValueError("A valid climate entity is required")
-        self.control_permissions[entity_id] = bool(allowed)
-        await self._persist()
+        async with self._save_lock:
+            if self._stopping:
+                raise ClimateStorageError("Climate scheduler is stopping")
+            permissions = {**self.control_permissions, entity_id: bool(allowed)}
+            await self._save_configuration(self.schedules, permissions)
+            self.control_permissions = permissions
         return bool(allowed)
 
     async def async_save(self, entity_id, enabled, days, slots):
@@ -148,14 +191,19 @@ class ClimateScheduleManager:
             raise ValueError("Overlapping periods are not allowed")
         if enabled and not cleaned:
             raise ValueError("An enabled schedule needs at least one period")
-        self.schedules[entity_id] = {"enabled":bool(enabled),"days":sorted(set(days)),"slots":cleaned}
-        self._last_applied.pop(entity_id, None)
-        self._manual_override.pop(entity_id, None)
-        if self._unsubscribe_state:
-            self._unsubscribe_state()
-        self._unsubscribe_state = async_track_state_change_event(self.hass, list(self.schedules), self._on_target_change)
-        await self._persist()
-        return self.schedules[entity_id]
+        schedule = {"enabled": bool(enabled), "days": sorted(set(days)), "slots": cleaned}
+        async with self._save_lock:
+            if self._stopping:
+                raise ClimateStorageError("Climate scheduler is stopping")
+            schedules = {**self.schedules, entity_id: schedule}
+            await self._save_configuration(schedules, self.control_permissions)
+            self.schedules = schedules
+            if self._unsubscribe_state:
+                self._unsubscribe_state()
+            self._unsubscribe_state = async_track_state_change_event(
+                self.hass, list(self.schedules), self._on_target_change
+            )
+        return schedule
 
     @callback
     def _on_target_change(self, event):
@@ -186,15 +234,25 @@ class ClimateScheduleManager:
         # Only suppress further commands for the already-applied period.
         self._manual_override[entity_id] = self._last_applied[entity_id]
         self.last_command_status[entity_id] = "manual_override"
-        self.hass.async_create_task(self._persist())
+        self.hass.async_create_task(self._persist_override())
 
     async def _tick(self, _now):
+        if self._stopping or self._tick_lock.locked():
+            return
+        async with self._tick_lock:
+            await self._apply_schedules()
+
+    async def _apply_schedules(self):
         local = dt_util.as_local(dt_util.utcnow())
         weekday = local.weekday()
         current_time = local.strftime("%H:%M")
         yesterday = (weekday - 1) % 7
         for entity_id, schedule in list(self.schedules.items()):
-            if not schedule.get("enabled") or not self.control_permissions.get(entity_id, False):
+            if self._stopping:
+                break
+            if (not schedule.get("enabled") or not self.control_permissions.get(entity_id, False)
+                    or entity_id in self._command_in_flight
+                    or self.schedules.get(entity_id) is not schedule):
                 continue
             state = self.hass.states.get(entity_id)
             if state is None or state.state in ("unknown", "unavailable"):
@@ -217,11 +275,11 @@ class ClimateScheduleManager:
             if self._manual_override.get(entity_id) == key:
                 self.last_command_status[entity_id] = "manual_override"
                 continue
-            if self._last_applied.get(entity_id) == key:
+            if self._last_applied.get(entity_id) == key or self._failed_period.get(entity_id) == key:
                 continue
             if entity_id in self._manual_override:
                 self._manual_override.pop(entity_id, None)
-                await self._persist()
+                self.hass.async_create_task(self._persist_override())
             # If a human has changed the thermostat during the active period,
             # do not repeatedly override that manual choice.
             try:
@@ -240,5 +298,6 @@ class ClimateScheduleManager:
                 self.last_command_status[entity_id] = "command_sent"
             except Exception:
                 self._expected_ack.pop(entity_id, None)
+                self._failed_period[entity_id] = key
                 self.last_command_status[entity_id] = "command_failed"
                 _LOGGER.exception("Unable to apply Zeus climate schedule for %s", entity_id)

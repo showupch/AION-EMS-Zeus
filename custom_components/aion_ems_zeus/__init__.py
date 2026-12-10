@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from homeassistant.components.http import StaticPathConfig
@@ -12,10 +13,12 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 
 from .const import DOMAIN, ENERGY_FLOW_PANEL_URL_PATH, COMMAND_CENTER_PANEL_URL_PATH, FORECAST_LAB_PANEL_URL_PATH, PLATFORMS
-from .climate_schedule import ClimateScheduleManager
+from .climate_schedule import ClimateScheduleManager, ClimateStorageError
 from .core import AionCore
 from .services import async_setup_services, async_unload_services
 from .lifecycle import LifecycleManager
+
+_LOGGER = logging.getLogger(__name__)
 
 _FRONTEND_URL = f"/api/{DOMAIN}/frontend/device_manager.js"
 _FRONTEND_REGISTERED = f"{DOMAIN}_frontend_registered"
@@ -1552,7 +1555,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title="AION EMS Zeus",
         sidebar_icon="mdi:lightning-bolt",
-        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-1611-forecast",
+        module_url=f"{_FRONTEND_URL}?v={version}",
         config={"version": version, "domain": DOMAIN},
         require_admin=False,
     )
@@ -1563,7 +1566,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-1611-forecast",
+        module_url=f"{_FRONTEND_URL}?v={version}",
         config={"version": version, "domain": DOMAIN, "forecast_lab": True},
         require_admin=True,
     )
@@ -1576,7 +1579,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-command-center",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&build=zeus-1611-kiosk",
+        module_url=f"{_FRONTEND_URL}?v={version}",
         config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
         require_admin=False,
     )
@@ -1611,6 +1614,10 @@ async def _websocket_set_climate_control(hass, connection, msg):
     except ValueError as exc:
         connection.send_error(msg["id"], "invalid_entity", str(exc))
         return
+    except (OSError, ClimateStorageError):
+        _LOGGER.exception("Climate control permission could not be written")
+        connection.send_error(msg["id"], "storage_error", "Climate control permission could not be written to Home Assistant storage")
+        return
     connection.send_result(msg["id"], result)
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/save_climate_schedule", vol.Required("entity_id"): str, vol.Required("enabled"): bool, vol.Required("days"): list, vol.Required("slots"): list})
@@ -1627,6 +1634,10 @@ async def _websocket_save_climate_schedule(hass, connection, msg):
         result = await manager.async_save(msg["entity_id"], msg["enabled"], msg["days"], msg["slots"])
     except (ValueError, TypeError, OverflowError) as exc:
         connection.send_error(msg["id"], "invalid_schedule", str(exc))
+        return
+    except (OSError, ClimateStorageError):
+        _LOGGER.exception("Climate schedule could not be written")
+        connection.send_error(msg["id"], "storage_error", "Climate schedule could not be written to Home Assistant storage")
         return
     connection.send_result(msg["id"], result)
 
@@ -1767,6 +1778,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         websocket_api.async_register_command(hass, _websocket_battery_day_history)
         hass.data[_WEBSOCKET_REGISTERED] = True
     await _async_register_frontend(hass, core.version)
+    from .graph_data import register_graph_resources
+    await register_graph_resources(hass)
     core.event_bus.publish(
         "DeviceManagerFrontendRegistered",
         "AION EMS",

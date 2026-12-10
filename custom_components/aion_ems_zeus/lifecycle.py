@@ -11,6 +11,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
+from .graph_data import OBSOLETE_PANEL
 from .const import (
     DATA_LAKE_STORAGE_KEY,
     DATA_LAKE_STORAGE_VERSION,
@@ -48,7 +49,7 @@ class LifecycleManager:
         """Remove the integration-owned sidebar panel."""
         removed = False
         for panel_path in (PANEL_URL_PATH, ENERGY_FLOW_PANEL_URL_PATH, COMMAND_CENTER_PANEL_URL_PATH,
-                           FORECAST_LAB_PANEL_URL_PATH):
+                           FORECAST_LAB_PANEL_URL_PATH, OBSOLETE_PANEL):
             if panel_path not in self.hass.data.get(DATA_PANELS, {}):
                 continue
             try:
