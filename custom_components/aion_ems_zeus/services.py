@@ -1962,6 +1962,44 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             "on_time": str(call.data.get("on_time") or "22:00"),
             "off_time": str(call.data.get("off_time") or "06:00"),
         }
+        if not row["switch_entity"].startswith("switch."):
+            raise HomeAssistantError("Choose a switch entity.")
+        if any(existing.get("switch_entity") == row["switch_entity"] and existing.get("id") != device_id for existing in rows):
+            raise HomeAssistantError("This switch already has an automation card.")
+        if control_mode != "observe" and any(
+            device.get("control_entity") == row["switch_entity"]
+            for device in core.registry.data.get("devices", [])
+        ):
+            raise HomeAssistantError("This switch is already assigned to a registered device controller.")
+        existing_row = next((existing for existing in rows if existing.get("id") == device_id), {})
+        if not existing_row and len(rows) >= 30:
+            raise HomeAssistantError("Automations supports up to 30 devices.")
+        for field in (
+            "automation_enabled", "manual_override", "weekdays", "condition_match",
+            "conditions", "priority", "start_delay", "stop_delay", "min_runtime", "max_runtime",
+        ):
+            if field in call.data:
+                row[field] = call.data[field]
+            elif field in existing_row:
+                row[field] = existing_row[field]
+        if row.get("max_runtime") and row["max_runtime"] < row.get("min_runtime", 0):
+            raise HomeAssistantError("Maximum runtime must be at least the minimum runtime.")
+        for condition in row.get("conditions", []):
+            kind = condition["kind"]
+            value = condition.get("value", "")
+            if kind in {"temperature", "tariff", "state"} and not condition.get("entity_id"):
+                raise HomeAssistantError("Choose a Home Assistant entity for each entity condition.")
+            if kind in {"solar", "soc", "temperature", "tariff", "sunrise", "sunset"}:
+                try:
+                    number = float(value)
+                    if not (-1e9 <= number <= 1e9):
+                        raise ValueError
+                    if kind in {"sunrise", "sunset"}:
+                        condition["value"] = str(int(value))
+                        if abs(number) > 720:
+                            raise ValueError
+                except ValueError as err:
+                    raise HomeAssistantError("Enter a numeric threshold or a whole sunrise/sunset offset within 720 minutes.") from err
         replaced = False
         for index, existing in enumerate(rows):
             if str(existing.get("id") or "") == device_id:
@@ -2001,10 +2039,27 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         vol.Optional("power_entity", default=""): vol.Any("", cv.entity_id),
         vol.Optional("control_enabled", default=False): cv.boolean,
         vol.Optional("control_mode", default=""): vol.In(["", "observe", "zeus", "home_assistant"]),
-        vol.Optional("trigger_mode", default="surplus"): vol.In(["surplus", "time"]),
+        vol.Optional("trigger_mode", default="surplus"): vol.In(["surplus", "time", "conditions"]),
         vol.Optional("solar_surplus_w", default=1000): vol.All(vol.Coerce(int), vol.Range(min=1, max=50000)),
         vol.Optional("on_time", default="22:00"): cv.string,
         vol.Optional("off_time", default="06:00"): cv.string,
+        vol.Optional("automation_enabled"): cv.boolean,
+        vol.Optional("manual_override"): vol.In(["auto", "on", "off"]),
+        vol.Optional("weekdays"): [vol.All(vol.Coerce(int), vol.Range(min=0, max=6))],
+        vol.Optional("condition_match"): vol.In(["all", "any"]),
+        vol.Optional("conditions"): vol.All([
+            {
+                vol.Required("kind"): vol.In(["solar", "soc", "temperature", "tariff", "state", "sunrise", "sunset", "daylight", "night"]),
+                vol.Optional("operator"): vol.In(["at_least", "at_most"]),
+                vol.Optional("value"): cv.string,
+                vol.Optional("entity_id"): vol.Any("", cv.entity_id),
+            },
+        ], vol.Length(max=8)),
+        vol.Optional("priority"): vol.All(vol.Coerce(int), vol.Range(min=0, max=30)),
+        vol.Optional("start_delay"): vol.All(vol.Coerce(int), vol.Range(min=0, max=86400)),
+        vol.Optional("stop_delay"): vol.All(vol.Coerce(int), vol.Range(min=0, max=86400)),
+        vol.Optional("min_runtime"): vol.All(vol.Coerce(int), vol.Range(min=0, max=1440)),
+        vol.Optional("max_runtime"): vol.All(vol.Coerce(int), vol.Range(min=0, max=1440)),
     }))
     async_register_admin_service(hass, DOMAIN, SERVICE_REMOVE_SWITCH_HUB_DEVICE, remove_switch_hub_device, schema=vol.Schema({
         vol.Required("device_id"): cv.string,
