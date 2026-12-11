@@ -1940,7 +1940,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
       sources:{label:'Energy Sources',icon:'mdi:database-cog-outline',section:'system',renderer:'sourcesPage',note:'Trusted power and energy mappings'},
       weather_setup:{label:'Sources',icon:'mdi:weather-partly-cloudy',section:'weather',renderer:'weatherSetupPage',note:'Regional forecast source and on-site weather station mappings'},
       diagnostics:{label:'Diagnostics',icon:'mdi:stethoscope',section:'system',renderer:'diagnosticsCenterPage',note:'Read-only Energy Flow, Smart Control and system evidence'},
-      switch_hub:{label:'Switch Hub',icon:'mdi:toggle-switch-variant',section:'system',renderer:'switchHubPage',note:'Solar-surplus and time control for Home Assistant switches'},
+      switch_hub:{label:'Automations',icon:'mdi:toggle-switch-variant',section:'automations',renderer:'switchHubPage',note:'Solar-surplus and time control for Home Assistant switches'},
       home:{alias:'daily_report'},home_overview:{alias:'daily_report'},
       energy:{alias:'energy_flow_intelligence'},flow:{alias:'energy_flow_intelligence'},topology:{alias:'energy_flow_intelligence'},
       smart_meter:{alias:'grid'},tariff_settings:{alias:'tariffs'},forecast:{alias:'intelligence'},analytics:{alias:'statistics_hub'},statistics:{alias:'statistics_hub'},
@@ -1988,6 +1988,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     {id:'energy',label:'ENERGY',icon:'mdi:lightning-bolt-outline',pages:['energy_hub'],landing:'energy_hub'},
     {id:'finance',label:'FINANCE',icon:'mdi:cash-multiple',pages:['finance_hub'],landing:'finance_hub'},
     {id:'domain_statistics',label:'STATISTICS',icon:'mdi:chart-box-outline',pages:['statistics_hub'],landing:'statistics_hub'},
+    {id:'automations',label:'AUTOMATIONS',icon:'mdi:toggle-switch-variant',pages:['switch_hub'],landing:'switch_hub'},
     {id:'ev_chargers',label:'EV CHARGERS',icon:'mdi:ev-station',pages:['ev_chargers'],landing:'ev_chargers'},
     {id:'weather',label:'Weather',icon:'mdi:weather-partly-cloudy',pages:['weather_hub'],landing:'weather_hub'},
     {id:'status',label:'System',icon:'mdi:cog-outline',pages:['system_hub'],landing:'system_hub'},
@@ -2000,7 +2001,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     {id:'climate',label:'CLIMATE',icon:'mdi:home-thermometer-outline',pages:['climate_day_status'],landing:'climate_day_status'},
     {id:'energy',label:'ENERGY',icon:'mdi:lightning-bolt-outline',pages:['energy_hub'],landing:'energy_hub'},
     {id:'finance',label:'FINANCE',icon:'mdi:cash-multiple',pages:['finance_hub'],landing:'finance_hub'},
-    {id:'devices',label:'DEVICES',icon:'mdi:devices-outline',pages:['switch_hub']},
+    {id:'automations',label:'AUTOMATIONS',icon:'mdi:toggle-switch-variant',pages:['switch_hub'],landing:'switch_hub'},
     {id:'system',label:'SYSTEM',icon:'mdi:cog-outline',pages:['system_hub'],landing:'system_hub'}
   ];}
   resolvePageDefinition(pageId){
@@ -2913,8 +2914,7 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     ['rooms_groups','Rooms & Groups','mdi:floor-plan','Organize registered devices into useful rooms and groups.'],
     ['sources','Sources','mdi:database-cog-outline','Configure canonical energy, tariff and measurement sources.'],
     ['entity_authorities','Entity Authorities','mdi:shield-key-outline','Review which Home Assistant entities are authoritative for Zeus measurements.'],
-    ['diagnostics','Diagnostics','mdi:stethoscope','Open diagnostics for troubleshooting.'],
-    ['switch_hub','Switch Hub','mdi:electric-switch','Manage surplus-triggered controllable loads and switch thresholds.']]);}
+    ['diagnostics','Diagnostics','mdi:stethoscope','Open diagnostics for troubleshooting.']]);}
   manageHubPage(){return this.configurationHubPage();}
 
   deviceEnergyAttributionPage(){
@@ -3781,6 +3781,57 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     return `<section class="page rooms-page"><div class="page-head"><div><span>ROOMS & GROUPS MANAGER</span><h1>Rooms & Device Organization</h1><p>Create rooms and groups and use them throughout Devices, Analytics, Finance and Reports.</p></div><div class="buttons"><button type="button" id="add-room-button" class="primary-button"><ha-icon icon="mdi:plus"></ha-icon> Add Room</button><button type="button" id="add-group-button" class="primary-button"><ha-icon icon="mdi:account-multiple-plus-outline"></ha-icon> Add Group</button></div></div><div class="room-tabs"><button type="button" class="selected" data-room-tab="rooms">Rooms</button><button type="button" data-room-tab="groups">Groups</button></div><div data-room-panel="rooms"><article class="panel room-editor"><div class="section-title"><div><span>ROOM DETAILS</span><h2>Add or update a room</h2></div></div><div class="room-form"><label>Room name<input id="room-name" type="text" placeholder="Kitchen"></label><label>Room ID<input id="room-id" type="text" placeholder="kitchen"></label><label>Icon<input id="room-icon" type="text" value="mdi:home-outline"></label><label>Description<input id="room-notes" type="text" placeholder="Optional notes"></label></div><button type="button" id="save-room" class="primary-button">Save Room</button></article><div class="room-grid">${roomCards||'<div class="empty">No rooms are configured yet.</div>'}</div></div><div data-room-panel="groups" hidden><article class="panel room-editor"><div class="section-title"><div><span>GROUP DETAILS</span><h2>Add or update a group</h2></div></div><div class="room-form"><label>Group name<input id="group-name" type="text" placeholder="Flexible Loads"></label><label>Group ID<input id="group-id" type="text" placeholder="flexible_loads"></label><label>Icon<input id="group-icon" type="text" value="mdi:account-group-outline"></label><label>Category<input id="group-category" type="text" value="other"></label><label>Priority<select id="group-priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option><option value="critical">Critical</option></select></label><label>Description<input id="group-notes" type="text" placeholder="Optional notes"></label></div><button type="button" id="save-group" class="primary-button">Save Group</button></article><div class="room-grid">${groupCards||'<div class="empty">No groups are configured yet.</div>'}</div></div></section>`;
   }
 
+  automationConditionTypes(){
+    return {solar:'Solar production (W)',soc:'Battery SOC (%)',temperature:'Temperature',tariff:'Electricity tariff',state:'Home Assistant state',sunrise:'Sunrise',sunset:'Sunset',daylight:'Daylight',night:'Night'};
+  }
+
+  automationQuickTriggers(selected){
+    const choices=[
+      ['sunrise','Sunrise','weather-sunset-up'],
+      ['sunset','Sunset','weather-sunset-down'],
+      ['time','Time','clock-outline'],
+      ['surplus','Solar surplus','solar-power']
+    ];
+    return `<div class="automation-quick-triggers" role="group" aria-label="Quick trigger choices">${choices.map(([value,label,icon])=>
+      `<button type="button" data-sh-quick-trigger="${value}" aria-pressed="${selected===value}"><ha-icon icon="mdi:${icon}" aria-hidden="true"></ha-icon>${label}</button>`
+    ).join('')}</div>`;
+  }
+
+  automationTriggerOptions(selected){
+    const choices={surplus:'Solar surplus',time:'Time',...this.automationConditionTypes(),conditions:'Custom conditions'};
+    return Object.entries(choices).map(([value,label])=>`<option value="${value}" ${selected===value?'selected':''}>${label}</option>`).join('');
+  }
+
+  automationConditionRow(rule={},primary=false){
+    const types=this.automationConditionTypes();
+    return `<div class="switch-hub-form" data-sh-condition ${primary?'data-sh-primary-condition':''}>
+      <label ${primary?'style="display:none"':''}>Condition<select data-sh-kind>${Object.entries(types).map(([kind,label])=>`<option value="${kind}" ${kind===rule.kind?'selected':''}>${label}</option>`).join('')}</select></label>
+      <label data-sh-entity-field>Home Assistant entity<input data-sh-entity placeholder="sensor.example" value="${this.esc(rule.entity_id||'')}"></label>
+      <label data-sh-operator-field>Comparison<select data-sh-operator><option value="at_least">At least</option><option value="at_most" ${rule.operator==='at_most'?'selected':''}>At most</option></select></label>
+      <label data-sh-value-field><span data-sh-value-label>Value</span><input data-sh-value value="${this.esc(rule.value??'')}"></label>
+      ${primary?'':'<button type="button" data-sh-remove-condition>Remove condition</button>'}
+    </div>`;
+  }
+
+  automationRuleControls(d={}){
+      const limits=[['priority','Priority',30],['start_delay','Start delay (s)',86400],['stop_delay','Stop delay (s)',86400],['min_runtime','Minimum runtime (min)',1440],['max_runtime','Maximum runtime (min, 0 is unlimited)',1440]];
+    return `<div class="switch-hub-form">
+          <label class="switch-hub-toggle"><input type="checkbox" data-sh-enabled ${d.automation_enabled===false?'':'checked'}> Automation enabled</label>
+          <label>Manual override<select data-sh-override><option value="auto">Automatic</option><option value="on" ${d.manual_override==='on'?'selected':''}>Hold on</option><option value="off" ${d.manual_override==='off'?'selected':''}>Hold off</option></select><small class="automation-field-help">Hold on or off bypasses the rules. Select Automatic to let the rules run again.</small></label>
+        </div>
+        <fieldset><legend>Weekdays</legend><div class="button-row">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((day,index)=>`<label class="switch-hub-toggle"><input type="checkbox" data-sh-day value="${index}" ${!d.weekdays?.length||d.weekdays.includes(index)?'checked':''}> ${day}</label>`).join('')}</div></fieldset>
+        <div data-sh-primary></div>
+            <label>Match conditions<select data-sh-match><option value="all">All (AND)</option><option value="any" ${d.condition_match==='any'?'selected':''}>Any (OR)</option></select><small class="automation-field-help">All means every condition you add must be true. Any means one is enough.</small></label>
+          <div data-sh-conditions>${(d.conditions||[]).map(rule=>this.automationConditionRow(rule)).join('')}</div>
+          <button type="button" data-sh-add-condition>Add condition</button>
+        <details class="switch-hub-edit"><summary>Advanced options</summary>
+          <div class="switch-hub-form">
+            ${limits.map(([field,label,max])=>`<label>${label}<input type="number" data-sh-limit="${field}" min="0" max="${max}" step="1" value="${this.esc(d[field]??0)}">${field==='priority'?'<small class="automation-field-help">When switches share solar surplus, lower numbers get first choice. Use 1 for first priority or 0 to use the saved order.</small>':''}</label>`).join('')}
+          </div>
+        </details>
+    `;
+  }
+
   switchHubPage(){
     const hub=this.s('sensor.aion_ems_zeus_switch_hub')?.attributes||{};
     const draft=this._switchHubDraft&&typeof this._switchHubDraft==='object'?this._switchHubDraft:{};
@@ -3793,13 +3844,15 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
     const powerOptions=(selected='')=>`<option value="">Optional · no power sensor</option>${powerSensors.map(([id,st])=>option(id,st,selected)).join('')}`;
     const deviceCard=(d)=>{
       const mode=String(d.trigger_mode||'surplus'),controlMode=String(d.control_mode||(d.control_enabled===true?'zeus':'observe')),enabled=controlMode!=='observe',solarW=Math.max(1,Number(d.solar_surplus_w||d.learned_power_w||1000));
-      const actual=String(d.actual_state||'off').toUpperCase();
-      const power=Number(d.power_w);
+      const actual=this.esc(String(states[d.switch_entity]?.state||d.actual_state||'unavailable').toUpperCase());
+      const triggerLabel={time:'Time',surplus:'Solar surplus',conditions:'Conditions'}[mode]||'Solar surplus';
+      const history=Array.isArray(d.history)?d.history:[];
+      const power=d.power_w==null?NaN:Number(d.power_w);
       return `<article class="panel spaced switch-hub-device" data-switch-hub-id="${this.esc(d.id||'')}">
-        <div class="section-title"><div><span>${mode==='time'?'TIME':'SOLAR'}</span><h2>${this.esc(d.name||d.switch_entity||'Switch')}</h2><small>${this.esc(d.switch_entity||'')}</small></div><b class="${actual==='ON'?'good':'muted'}">${actual}</b></div>
+        <div class="section-title"><div><span>${d.automation_enabled===false?'Paused':triggerLabel}</span><h2>${this.esc(d.name||d.switch_entity||'Switch')}</h2><small>${this.esc(d.switch_entity||'')}</small></div><b class="${actual==='ON'?'good':'muted'}">${actual}</b></div>
         <div class="today-grid">
           <div><span>Control method</span><b>${controlMode==='zeus'?'ZEUS':controlMode==='home_assistant'?'HA AUTOMATION':'OBSERVE'}</b><small>${controlMode==='zeus'?'Zeus may operate this switch':controlMode==='home_assistant'?'Zeus publishes the staged ON/OFF decision; HA performs the action':'No automatic control'}</small></div>
-          <div><span>Trigger</span><b>${mode==='time'?'Time':'Solar'}</b><small>${mode==='time'?`${this.esc(d.on_time||'22:00')} → ${this.esc(d.off_time||'06:00')}`:`Stage ${this.esc(d.stage_priority||'—')} · requires ${this.watts(solarW)}`}</small></div>
+          <div><span>Trigger</span><b>${triggerLabel}</b><small>${mode==='time'?`${this.esc(d.on_time||'22:00')} → ${this.esc(d.off_time||'06:00')}`:mode==='surplus'?`Priority ${this.esc(d.stage_priority||'—')} · requires ${this.watts(solarW)}`:''}</small></div>
           <div><span>Power feedback</span><b>${Number.isFinite(power)?this.watts(power):'Optional'}</b><small>${this.esc(d.power_entity||'No power sensor selected')}</small></div>
           <div><span>Decision</span><b>${String(d.desired_state||d.actual_state||'off').toUpperCase()}</b><small>${this.esc(d.reason||'Waiting for evaluation')}</small></div>
         </div>
@@ -3807,33 +3860,43 @@ class AionEmsEnergyFlowDashboard extends HTMLElement {
           <label>Name<input data-sh-name value="${this.esc(d.name||'')}"></label>
           <label>Switch<select data-sh-switch>${switchOptions(String(d.switch_entity||''))}</select></label>
           <label>Power sensor<select data-sh-power>${powerOptions(String(d.power_entity||''))}</select></label>
-          <label>Trigger<select data-sh-trigger><option value="surplus" ${mode==='surplus'?'selected':''}>Solar</option><option value="time" ${mode==='time'?'selected':''}>Time</option></select></label>
+          <label>Trigger<select data-sh-trigger>${this.automationTriggerOptions(mode)}</select></label>${this.automationQuickTriggers(mode)}
           <label class="sh-solar-field" style="${mode==='surplus'?'':'display:none'}">Required surplus (W)<input data-sh-solar-w type="number" min="1" max="50000" step="1" value="${this.esc(solarW)}"></label>
           <label class="sh-time-field" style="${mode==='time'?'':'display:none'}">ON time<input data-sh-on type="time" value="${this.esc(d.on_time||'22:00')}"></label>
           <label class="sh-time-field" style="${mode==='time'?'':'display:none'}">OFF time<input data-sh-off type="time" value="${this.esc(d.off_time||'06:00')}"></label>
           <label>Control method<select data-sh-control-mode><option value="observe" ${controlMode==='observe'?'selected':''}>Observe only</option><option value="zeus" ${controlMode==='zeus'?'selected':''}>Zeus Control</option><option value="home_assistant" ${controlMode==='home_assistant'?'selected':''}>Home Assistant Automation</option></select></label>
-        </div><div class="button-row"><button type="button" class="primary-button" data-sh-save="${this.esc(d.id||'')}">Save</button>${controlMode==='home_assistant'?`<button type="button" data-sh-copy-automation="${this.esc(d.id||'')}">Copy HA automation</button>`:''}<button type="button" data-sh-remove="${this.esc(d.id||'')}">Remove</button></div>${controlMode==='home_assistant'?`<small class="safety-note">The generated automation follows Zeus Switch Hub's staged desired state. Zeus itself does not operate the switch in this mode.</small>`:''}</details>
+        </div>${this.automationRuleControls(d)}
+        <div class="button-row"><button type="button" class="primary-button" data-sh-save="${this.esc(d.id||'')}">Save</button><button type="button" data-sh-cancel>Cancel</button>${controlMode==='home_assistant'?`<button type="button" data-sh-copy-automation="${this.esc(d.id||'')}">Copy HA automation</button>`:''}<button type="button" data-sh-remove="${this.esc(d.id||'')}">Remove</button></div>${controlMode==='home_assistant'?`<small class="safety-note">The generated automation follows Zeus Switch Hub's staged desired state. Zeus itself does not operate the switch in this mode.</small>`:''}</details>
+        <details class="switch-hub-edit"><summary>Execution history</summary>
+          ${history.length?`<ul>${history.map(event=>`<li>${this.esc(new Date(event.at).toLocaleString())} · ${this.esc(event.actual)} → ${this.esc(event.desired)} · ${this.esc(event.reason)}</li>`).join('')}</ul>`:'<p>No decisions recorded yet.</p>'}
+        </details>
       </article>`;
     };
     return `<section class="page switch-hub-page"><style>
+      .switch-hub-page .automation-field-help{font-size:12px;line-height:1.45;color:var(--muted)}
+      .switch-hub-page .automation-quick-triggers{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px}
+      .switch-hub-page .automation-quick-triggers button{display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:6px 12px;border:1px solid var(--divider-color,#365064);border-radius:8px;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
+      .switch-hub-page .automation-quick-triggers button[aria-pressed="true"]{border-color:var(--primary-color,#48a9f4);background:color-mix(in srgb,var(--primary-color,#48a9f4) 16%,transparent)}
+      .switch-hub-page .automation-quick-triggers button:focus-visible{outline:2px solid var(--primary-color,#48a9f4);outline-offset:2px}
+      .switch-hub-page .automation-quick-triggers ha-icon{--mdc-icon-size:17px;color:var(--primary-color,#48a9f4)}
       .switch-hub-page .switch-hub-intro{margin-top:22px}.switch-hub-page .switch-hub-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}.switch-hub-page label{display:grid;gap:6px;color:var(--muted);font-size:11px}.switch-hub-page label input,.switch-hub-page label select{width:100%}.switch-hub-page .switch-hub-toggle{display:flex;align-items:center;gap:8px}.switch-hub-page .switch-hub-toggle input{width:auto}.switch-hub-page .switch-hub-device{margin-top:18px}.switch-hub-page .switch-hub-edit{margin-top:14px}.switch-hub-page .switch-hub-edit summary{cursor:pointer;color:var(--muted)}@media(max-width:760px){.switch-hub-page .switch-hub-form{grid-template-columns:1fr}}
     </style>
-      <div class="page-head"><div><span>MANAGE · CONTROL</span><h1>Switch Hub</h1><p>Simple supervised ON/OFF control for Shelly and other Home Assistant switches.</p></div><div class="diagnostics-head-badges"><div class="badge">${Number(hub.enabled_count||0)} controlled</div><div class="badge">${Number(hub.device_count||0)} devices</div></div></div>
-      <article class="panel spaced switch-hub-intro"><div class="section-title"><div><span>ADD SWITCH</span><h2>Surplus or time</h2></div><ha-icon icon="mdi:toggle-switch-variant"></ha-icon></div>
-        <p><b>Solar:</b> staged surplus control. Each switch reserves its own required W value in saved order; only the surplus left after earlier stages is available to the next switch. <b>Time:</b> ON and OFF strictly by schedule. Power feedback is optional.</p>
+      <div class="page-head"><div><h1>Automations</h1></div><div class="diagnostics-head-badges"><div class="badge">${Number(hub.enabled_count||0)} controlled</div><div class="badge">${Number(hub.device_count||0)} devices</div></div></div>
+      <article class="panel spaced switch-hub-intro"><div class="section-title"><div><h2>Add device</h2></div><ha-icon icon="mdi:toggle-switch-variant"></ha-icon></div>
+        <p>Choose a switch and when it should run.</p>
         <div class="switch-hub-form">
           <label>Name<input id="sh-new-name" placeholder="Pool pump" value="${this.esc(draft.name||'')}"></label>
           <label>Switch<select id="sh-new-switch">${switchOptions(String(draft.switch_entity||''))}</select></label>
           <label>Power sensor<select id="sh-new-power">${powerOptions(String(draft.power_entity||''))}</select></label>
-          <label>Trigger<select id="sh-new-trigger"><option value="surplus" ${String(draft.trigger_mode||'surplus')==='surplus'?'selected':''}>Solar</option><option value="time" ${String(draft.trigger_mode||'surplus')==='time'?'selected':''}>Time</option></select></label>
+          <label>Trigger<select id="sh-new-trigger">${this.automationTriggerOptions(String(draft.trigger_mode||'surplus'))}</select></label>${this.automationQuickTriggers(String(draft.trigger_mode||'surplus'))}
           <label class="sh-solar-field" style="${String(draft.trigger_mode||'surplus')==='surplus'?'':'display:none'}">Required surplus (W)<input id="sh-new-solar-w" type="number" min="1" max="50000" step="1" value="${this.esc(draft.solar_surplus_w??1000)}"></label>
           <label class="sh-time-field" style="${String(draft.trigger_mode||'surplus')==='time'?'':'display:none'}">ON time<input id="sh-new-on" type="time" value="${this.esc(draft.on_time||'22:00')}"></label>
           <label class="sh-time-field" style="${String(draft.trigger_mode||'surplus')==='time'?'':'display:none'}">OFF time<input id="sh-new-off" type="time" value="${this.esc(draft.off_time||'06:00')}"></label>
           <label>Control method<select id="sh-new-control-mode"><option value="observe" ${String(draft.control_mode||'observe')==='observe'?'selected':''}>Observe only</option><option value="zeus" ${String(draft.control_mode||'observe')==='zeus'?'selected':''}>Zeus Control</option><option value="home_assistant" ${String(draft.control_mode||'observe')==='home_assistant'?'selected':''}>Home Assistant Automation</option></select></label>
-        </div><div class="button-row"><button id="sh-add" type="button" class="primary-button"><ha-icon icon="mdi:plus"></ha-icon> Add switch</button></div>
+        </div>${this.automationRuleControls(draft)}<div class="button-row"><button id="sh-add" type="button" class="primary-button"><ha-icon icon="mdi:plus"></ha-icon> Add switch</button></div>
         <small class="safety-note">Choose Observe only, Zeus Control, or Home Assistant Automation. In HA Automation mode Zeus calculates the same staged decision but never operates the switch directly. A 30-second anti-chatter guard remains active for direct Zeus Control.</small>
       </article>
-      ${devices.length?devices.map(deviceCard).join(''):'<article class="panel spaced"><div class="empty">No Switch Hub devices configured yet.</div></article>'}
+      ${devices.length?devices.map(deviceCard).join(''):'<article class="panel spaced"><div class="empty">No devices configured yet.</div></article>'}
     </section>`;
   }
 
@@ -16597,7 +16660,41 @@ pre,code,.entity-id,.mono{overflow-wrap:anywhere;word-break:break-word}
     this.querySelectorAll('[data-close-device-detail]').forEach(button=>button.addEventListener('click',()=>{this._selectedDeviceId='';this.render();}));
     this.querySelectorAll('[data-device-manage]').forEach(button=>button.addEventListener('click',()=>{const id=button.dataset.deviceManage||'';this._selectedDeviceId='';this.rememberMobilePage('device_manager');this._page='device_manager';try{localStorage.setItem('aion_zeus_page','device_manager');localStorage.setItem('aion_zeus_manage_device',id);}catch(_e){}this.render();}));
     this.querySelectorAll('[data-device-remove]').forEach(button=>button.addEventListener('click',async()=>{const id=button.dataset.deviceRemove;if(!id||!confirm(`Remove ${id} from the Zeus Registry?`))return;try{await this._hass.callService('aion_ems_zeus','device_manager_remove_device',{device_id:id});await this._hass.callService('homeassistant','update_entity',{entity_id:['sensor.aion_ems_zeus_registry_summary','sensor.aion_ems_zeus_device_manager','sensor.aion_ems_zeus_energy_flow','sensor.aion_ems_zeus_device_analytics']});this._selectedDeviceId='';this.render();}catch(error){alert(error.message||String(error));}}));
-    const saveSwitchHub=async(root,id='')=>{const draftSource=!id&&this._switchHubDraft&&typeof this._switchHubDraft==='object'?this._switchHubDraft:null,sw=String(draftSource?.switch_entity??root.querySelector('[data-sh-switch],#sh-new-switch')?.value??''),name=String(draftSource?.name??root.querySelector('[data-sh-name],#sh-new-name')?.value??'').trim(),power=String(draftSource?.power_entity??root.querySelector('[data-sh-power],#sh-new-power')?.value??''),trigger=String(draftSource?.trigger_mode??root.querySelector('[data-sh-trigger],#sh-new-trigger')?.value??'surplus'),solarW=Math.max(1,Math.round(Number(draftSource?.solar_surplus_w??root.querySelector('[data-sh-solar-w],#sh-new-solar-w')?.value??1000))),onTime=String(draftSource?.on_time??root.querySelector('[data-sh-on],#sh-new-on')?.value??'22:00'),offTime=String(draftSource?.off_time??root.querySelector('[data-sh-off],#sh-new-off')?.value??'06:00'),controlMode=String(draftSource?.control_mode??root.querySelector('[data-sh-control-mode],#sh-new-control-mode')?.value??'observe');if(!sw){alert((this._zeusLanguage==='de'?'Bitte einen Home-Assistant-Schalter auswählen.':'Select a Home Assistant switch.'));return;}const deviceId=id||('switch_hub_'+sw.replaceAll('.','_').replace(/[^a-zA-Z0-9_]/g,'_'));await this._hass.callService('aion_ems_zeus','save_switch_hub_device',{device_id:deviceId,name:name||this._hass.states?.[sw]?.attributes?.friendly_name||sw,switch_entity:sw,power_entity:power,control_enabled:controlMode==='zeus',control_mode:controlMode,trigger_mode:trigger,solar_surplus_w:solarW,on_time:onTime,off_time:offTime});await this._hass.callService('homeassistant','update_entity',{entity_id:'sensor.aion_ems_zeus_switch_hub'});this._lastSignatureByPage?.clear();if(!id)this.render();};
+    const readAutomationOptions=root=>{
+      const weekdays=Array.from(root.querySelectorAll('[data-sh-day]:checked'),field=>Number(field.value));
+      if(!weekdays.length)throw Error('Select at least one weekday.');
+      const conditions=Array.from(root.querySelectorAll('[data-sh-condition]'),row=>{
+        const kind=row.querySelector('[data-sh-kind]').value;
+        const valueField=row.querySelector('[data-sh-value]');
+        let value=valueField.value.trim();
+        const label=this.automationConditionTypes()[kind];
+        if(kind==='sunrise'||kind==='sunset'){
+          value=value||'0';
+          if(valueField.validity.badInput||!/^[+-]?\d+$/.test(value)||Math.abs(Number(value))>720){
+            valueField.focus();
+            throw Error(label+': enter a whole offset between -720 and 720 minutes.');
+          }
+        }else if(['solar','soc','temperature','tariff'].includes(kind)){
+          if(!value||!valueField.checkValidity()||!Number.isFinite(Number(value))||Math.abs(Number(value))>1e9){
+            valueField.focus();
+            throw Error(label+': enter a numeric threshold.');
+          }
+        }
+        return {kind,value,operator:row.querySelector('[data-sh-operator]').value,
+          entity_id:row.querySelector('[data-sh-entity]').value.trim()};
+      });
+      const trigger=root.querySelector('[data-sh-trigger],#sh-new-trigger').value;
+      if(!conditions.length && !['time','surplus'].includes(trigger))throw Error('Add at least one condition.');
+      const limits=Object.fromEntries(Array.from(root.querySelectorAll('[data-sh-limit]'),field=>{
+        if(!field.checkValidity())throw Error('Check the priority, delay and runtime limits.');
+        return [field.dataset.shLimit,Number(field.value||0)];
+      }));
+      return {automation_enabled:root.querySelector('[data-sh-enabled]').checked,
+        manual_override:root.querySelector('[data-sh-override]').value,
+        condition_match:root.querySelector('[data-sh-match]').value,
+        weekdays,conditions,...limits};
+    };
+    const saveSwitchHub=async(root,id='')=>{const draftSource=!id&&this._switchHubDraft&&typeof this._switchHubDraft==='object'?this._switchHubDraft:null,sw=String(draftSource?.switch_entity??root.querySelector('[data-sh-switch],#sh-new-switch')?.value??''),name=String(draftSource?.name??root.querySelector('[data-sh-name],#sh-new-name')?.value??'').trim(),power=String(draftSource?.power_entity??root.querySelector('[data-sh-power],#sh-new-power')?.value??''),trigger=String(root.querySelector('[data-sh-trigger],#sh-new-trigger')?.value??'surplus'),solarW=Math.max(1,Math.round(Number(draftSource?.solar_surplus_w??root.querySelector('[data-sh-solar-w],#sh-new-solar-w')?.value??1000))),onTime=String(draftSource?.on_time??root.querySelector('[data-sh-on],#sh-new-on')?.value??'22:00'),offTime=String(draftSource?.off_time??root.querySelector('[data-sh-off],#sh-new-off')?.value??'06:00'),controlMode=String(draftSource?.control_mode??root.querySelector('[data-sh-control-mode],#sh-new-control-mode')?.value??'observe');if(!sw){throw Error(this._zeusLanguage==='de'?'Bitte einen Home-Assistant-Schalter auswählen.':'Select a Home Assistant switch.');}const deviceId=id||('switch_hub_'+sw.replaceAll('.','_').replace(/[^a-zA-Z0-9_]/g,'_'));await this._hass.callService('aion_ems_zeus','save_switch_hub_device',{device_id:deviceId,name:name||this._hass.states?.[sw]?.attributes?.friendly_name||sw,switch_entity:sw,power_entity:power,control_enabled:controlMode==='zeus',control_mode:controlMode,trigger_mode:['time','surplus'].includes(trigger)?trigger:'conditions',solar_surplus_w:solarW,on_time:onTime,off_time:offTime,...readAutomationOptions(root)});await this._hass.callService('homeassistant','update_entity',{entity_id:'sensor.aion_ems_zeus_switch_hub'});this._lastSignatureByPage?.clear();};
     const switchHubAutomationYaml=(deviceId)=>{
       const hub=this.s('sensor.aion_ems_zeus_switch_hub')?.attributes||{},devices=Array.isArray(hub.devices)?hub.devices:[],d=devices.find(x=>String(x.id||'')===String(deviceId||''));
       if(!d)return '';
@@ -16614,7 +16711,8 @@ conditions:
   - condition: template
     value_template: >-
       {{ (state_attr('sensor.aion_ems_zeus_switch_hub', 'devices') or [])
-         | selectattr('id', 'eq', '${escYaml(deviceId)}') | list | count > 0 }}
+         | selectattr('id', 'eq', '${escYaml(deviceId)}')
+         | selectattr('automation_ready', 'eq', true) | list | count > 0 }}
 actions:
   - variables:
       zeus_device: >-
@@ -16623,15 +16721,18 @@ actions:
   - choose:
       - conditions:
           - condition: template
-            value_template: "{{ zeus_device.get('desired_state', 'off') == 'on' }}"
+            value_template: "{{ zeus_device.get('desired_state') == 'on' and is_state('${sw}', 'off') }}"
         sequence:
           - action: switch.turn_on
             target:
               entity_id: ${sw}
-    default:
-      - action: switch.turn_off
-        target:
-          entity_id: ${sw}
+      - conditions:
+          - condition: template
+            value_template: "{{ zeus_device.get('desired_state') == 'off' and is_state('${sw}', 'on') }}"
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: ${sw}
 `;
     };
 
@@ -16649,12 +16750,95 @@ actions:
     this.querySelectorAll('[data-sh-trigger],#sh-new-trigger').forEach(select=>select.addEventListener('change',()=>{if(select.id==='sh-new-trigger')captureNewSwitchHubDraft();syncSwitchHubTriggerFields(select.closest('[data-switch-hub-id],.switch-hub-intro'));}));
     this.querySelectorAll('[data-switch-hub-id],.switch-hub-intro').forEach(syncSwitchHubTriggerFields);
     this.querySelectorAll('#sh-new-name,#sh-new-switch,#sh-new-power,#sh-new-trigger,#sh-new-solar-w,#sh-new-on,#sh-new-off,#sh-new-control-mode').forEach(el=>{el.addEventListener('input',captureNewSwitchHubDraft);el.addEventListener('change',captureNewSwitchHubDraft);});
-    this.querySelector('#sh-add')?.addEventListener('click',async()=>{try{captureNewSwitchHubDraft();await saveSwitchHub(this.querySelector('.switch-hub-intro'));this._switchHubDraft={};}catch(e){alert(e.message||String(e));}});
-    // A live HA state update must not replace an in-progress edit form.
+    this.querySelector('#sh-add')?.addEventListener('click',async event=>{
+      const button=event.currentTarget;
+      button.disabled=true;
+      try{
+        captureNewSwitchHubDraft();
+        await saveSwitchHub(button.closest('.switch-hub-intro'));
+        this._switchHubDraft={};
+        this._switchHubEditing=false;
+        this._lastSignatureByPage?.clear();
+        this.render();
+      }catch(e){alert(e.message||String(e));}
+      finally{button.disabled=false;}
+    });
+    const updateConditionFields=row=>{
+      const kind=row.querySelector('[data-sh-kind]').value;
+      const solarEvent=kind==='sunrise'||kind==='sunset';
+      const binary=kind==='daylight'||kind==='night';
+      row.querySelector('[data-sh-entity-field]').style.display=['temperature','tariff','state'].includes(kind)?'grid':'none';
+      row.querySelector('[data-sh-operator-field]').style.display=solarEvent||binary||kind==='state'?'none':'grid';
+      const presetSunEvent=solarEvent&&row.hasAttribute('data-sh-primary-condition');
+      row.querySelector('[data-sh-value-field]').style.display=binary||presetSunEvent?'none':'grid';
+      row.querySelector('[data-sh-value-label]').textContent=solarEvent?'Offset in minutes (0 if blank)':kind==='state'?'Expected state':'Threshold';
+      const valueField=row.querySelector('[data-sh-value]');
+      const numeric=solarEvent||['solar','soc','temperature','tariff'].includes(kind);
+      valueField.type=numeric?'number':'text';
+      valueField.step=solarEvent?'1':'any';
+      valueField.min=solarEvent?'-720':'-1000000000';
+      valueField.max=solarEvent?'720':'1000000000';
+      valueField.placeholder=solarEvent?'0':'';
+    };
+    this.querySelectorAll('[data-switch-hub-id],.switch-hub-intro').forEach(card=>{
+      const trigger=card.querySelector('[data-sh-trigger],#sh-new-trigger');
+      const primary=card.querySelector('[data-sh-primary]');
+      const syncPrimaryCondition=()=>{
+        const kind=trigger.value;
+        primary.replaceChildren();
+        if(!Object.hasOwn(this.automationConditionTypes(),kind))return;
+        if(card.querySelector('[data-sh-conditions]').children.length>=8){
+          trigger.value='conditions';
+          return;
+        }
+        primary.innerHTML=this.automationConditionRow({kind},true);
+        updateConditionFields(primary.firstElementChild);
+      };
+      card.querySelectorAll('[data-sh-condition]').forEach(updateConditionFields);
+      syncPrimaryCondition();
+      const quickButtons=card.querySelectorAll('[data-sh-quick-trigger]');
+      const syncQuickButtons=()=>quickButtons.forEach(button=>{
+        button.setAttribute('aria-pressed',String(button.dataset.shQuickTrigger===trigger.value));
+      });
+      syncQuickButtons();
+      trigger.addEventListener('change',()=>{
+        syncPrimaryCondition();
+        syncQuickButtons();
+      });
+      quickButtons.forEach(button=>button.addEventListener('click',()=>{
+        if(trigger.value===button.dataset.shQuickTrigger)return;
+        trigger.value=button.dataset.shQuickTrigger;
+        trigger.dispatchEvent(new Event('change',{bubbles:true}));
+      }));
+      card.addEventListener('change',event=>{
+        this._switchHubEditing=true;
+        if(event.target.matches('[data-sh-kind]'))updateConditionFields(event.target.closest('[data-sh-condition]'));
+      });
+      card.addEventListener('input',()=>{this._switchHubEditing=true;});
+      card.addEventListener('click',event=>{
+        const button=event.target.closest('[data-sh-add-condition],[data-sh-remove-condition]');
+        if(!button)return;
+        this._switchHubEditing=true;
+        if(button.matches('[data-sh-remove-condition]')){
+          button.closest('[data-sh-condition]').remove();
+          return;
+        }
+        const rules=card.querySelector('[data-sh-conditions]');
+        if(card.querySelectorAll('[data-sh-condition]').length>=8)return;
+        rules.insertAdjacentHTML('beforeend',this.automationConditionRow());
+        updateConditionFields(rules.lastElementChild);
+      });
+    });
+    // Keep forms in place while an edit is in progress.
     this.querySelectorAll('[data-switch-hub-id] input,[data-switch-hub-id] select').forEach(el=>{
       el.addEventListener('input',()=>{this._switchHubEditing=true;});
       el.addEventListener('change',()=>{this._switchHubEditing=true;});
     });
+    this.querySelectorAll('[data-sh-cancel]').forEach(button=>button.addEventListener('click',()=>{
+      this._switchHubEditing=false;
+      this._lastSignatureByPage?.clear();
+      this.render();
+    }));
     this.querySelectorAll('[data-sh-save]').forEach(button=>button.addEventListener('click',async()=>{
       const card=button.closest('[data-switch-hub-id]');
       button.disabled=true;
@@ -16677,7 +16861,7 @@ actions:
       panel.style.margin='14px 0';
       panel.innerHTML=`<div class="safety-note" style="padding:12px">
         <b>Home Assistant automation YAML</b>
-        <div style="margin:8px 0 10px">Select the YAML below, copy it with Ctrl+C / Cmd+C, then paste it into a new Home Assistant automation using Edit in YAML.</div>
+        <div style="margin:8px 0 10px">Copy the YAML into Home Assistant using Edit in YAML. Replace any previously generated YAML for this switch before changing its control method or pausing it.</div>
         <textarea data-sh-yaml-text readonly style="width:100%;min-height:420px;font-family:monospace;white-space:pre;resize:vertical"></textarea>
         <div class="button-row" style="margin-top:10px">
           <button type="button" data-sh-select-yaml>Select all YAML</button>
