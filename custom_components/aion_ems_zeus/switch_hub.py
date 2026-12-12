@@ -8,11 +8,12 @@ from datetime import datetime, timedelta, timezone
 from math import isfinite
 from typing import Any
 
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .flow_access import flow_soc, flow_w
+from .flow_access import flow_section, flow_soc, flow_w
 
 
 class SwitchHubEngine:
@@ -29,7 +30,8 @@ class SwitchHubEngine:
         self._pending = {}
         self._history = {}
         self._last_event = {}
-        self._max_runtime_reached = set()
+        self._runtime_store = Store(hass, 1, f"{DOMAIN}.switch_hub_runtime", atomic_writes=True)
+        self._runtime_lockouts: dict[str, str] | None = None
         self._last_action_at: dict[str, datetime] = {}
         self._last_known_power_w: dict[str, float] = {}
         self.last: dict[str, Any] = {
@@ -101,20 +103,33 @@ class SwitchHubEngine:
         return max(0.0, number)
 
     @staticmethod
-    def _time_active(now_local, on_time: str, off_time: str) -> bool:
+    def _time_minutes(value: str) -> int:
+        hour, minute = map(int, value.split(":"))
+        if not (0 <= hour < 24 and 0 <= minute < 60):
+            raise ValueError("Time outside local day")
+        return 60 * hour + minute
+
+    def _schedule(self, cfg, now):
+        """Return the window decision and its starting weekday for overnight runs."""
+        if cfg.get("trigger_mode") != "time":
+            return True, now.weekday()
         try:
-            oh, om = [int(x) for x in str(on_time or "00:00").split(":", 1)]
-            fh, fm = [int(x) for x in str(off_time or "00:00").split(":", 1)]
-            current = now_local.hour * 60 + now_local.minute
-            start = oh * 60 + om
-            stop = fh * 60 + fm
-        except (TypeError, ValueError):
-            return False
-        if start == stop:
-            return False
-        if start < stop:
-            return start <= current < stop
-        return current >= start or current < stop
+            start = self._time_minutes(cfg.get("on_time") or "22:00")
+            stop = self._time_minutes(cfg.get("off_time") or "06:00")
+        except (ValueError, AttributeError):
+            return False, now.weekday()
+        current = now.hour * 60 + now.minute
+        if start > stop:
+            weekday = (now.weekday() - 1) % 7 if current < stop else now.weekday()
+            return current >= start or current < stop, weekday
+        return start <= current < stop, now.weekday()
+
+    async def _save_runtime_lockouts(self, lockouts: dict[str, str]) -> None:
+        if lockouts != self._runtime_lockouts:
+            # Save before publishing OFF or issuing the command, so a reload
+            # after either action can restore the lockout.
+            await self._runtime_store.async_save(lockouts)
+            self._runtime_lockouts = lockouts
 
     def _cooldown_ready(self, key: str, now: datetime) -> bool:
         previous = self._last_action_at.get(key)
@@ -125,7 +140,9 @@ class SwitchHubEngine:
         value = condition.get("value", "")
         if kind in {"daylight", "night"}:
             sun = self.hass.states.get("sun.sun")
-            return bool(sun and sun.state == ("above_horizon" if kind == "daylight" else "below_horizon"))
+            if not sun or sun.state not in {"above_horizon", "below_horizon"}:
+                return None
+            return sun.state == ("above_horizon" if kind == "daylight" else "below_horizon")
         if kind in {"sunrise", "sunset"}:
             today = now.date()
             offset = timedelta(minutes=int(value))
@@ -142,29 +159,26 @@ class SwitchHubEngine:
         else:
             state = self.hass.states.get(condition.get("entity_id", ""))
             if state is None or state.state in {"unknown", "unavailable"}:
-                return False
+                return None
             if kind == "state":
                 return state.state == value
             reading = self._number(state.state)
         limit = self._number(value)
-        if reading is None or limit is None:
-            return False
+        if self._number(reading) is None or limit is None:
+            return None
         return reading <= limit if condition.get("operator") == "at_most" else reading >= limit
 
-    def _rules_match(self, cfg, flow, now):
+    def _rules_match(self, cfg, flow, now, weekday):
         weekdays = cfg.get("weekdays", [])
-        day = now.weekday()
-        if cfg.get("trigger_mode") == "time":
-            start, stop = cfg.get("on_time", "22:00"), cfg.get("off_time", "06:00")
-            if start > stop and now.strftime("%H:%M") < stop:
-                day = (day - 1) % 7
-        if weekdays and day not in weekdays:
+        if weekdays and weekday not in weekdays:
             return False
         conditions = cfg.get("conditions", [])
         if not conditions:
             return cfg.get("trigger_mode") != "conditions"
-        matches = (self._condition(condition, flow, now) for condition in conditions)
-        return any(matches) if cfg.get("condition_match") == "any" else all(matches)
+        matches = [self._condition(condition, flow, now) for condition in conditions]
+        if cfg.get("condition_match") == "any":
+            return True if True in matches else None if None in matches else False
+        return False if False in matches else None if None in matches else True
 
     async def async_evaluate(self) -> dict[str, Any]:
         async with self._evaluation_lock:
@@ -180,19 +194,22 @@ class SwitchHubEngine:
         except Exception:
             refreshed = None
         flow = refreshed if isinstance(refreshed, dict) else (self.energy_flow.summary() or {})
-        net_grid_w = flow_w(flow, "net_grid_power")
+        grid_evidence_missing = flow_section(flow).get("grid_evidence_missing")
+        net_grid_w = None
+        if isinstance(refreshed, dict) and not grid_evidence_missing:
+            net_grid_w = self._number(flow_w(flow, "net_grid_power"))
         flow_source = "flows_net_grid_power"
-        if net_grid_w is None:
-            imp = flow_w(flow, "grid_import_power")
-            exp = flow_w(flow, "grid_export_power")
-            if imp is None and exp is None:
-                net_grid_w = 0.0
-                flow_source = "unavailable"
-            else:
-                net_grid_w = (imp or 0.0) - (exp or 0.0)
+        if net_grid_w is None and isinstance(refreshed, dict) and not grid_evidence_missing:
+            imp = self._number(flow_w(flow, "grid_import_power"))
+            exp = self._number(flow_w(flow, "grid_export_power"))
+            if imp is not None and exp is not None and imp >= 0 and exp >= 0:
+                net_grid_w = self._number(imp - exp)
                 flow_source = "flows_import_export_channels"
-        export_w = max(0.0, -net_grid_w)
-        import_w = max(0.0, net_grid_w)
+        grid_valid = net_grid_w is not None
+        if not grid_valid:
+            flow_source = "unavailable"
+        export_w = max(0.0, -(net_grid_w or 0.0))
+        import_w = max(0.0, net_grid_w or 0.0)
 
         configs = self._configs()[:30]
         counts = Counter(cfg.get("switch_entity") for cfg in configs)
@@ -201,7 +218,15 @@ class SwitchHubEngine:
             if row.get("control_entity")
         }
         keys = {str(cfg.get("id") or cfg.get("switch_entity")) for cfg in configs}
-        self._max_runtime_reached.intersection_update(keys)
+        if self._runtime_lockouts is None:
+            saved = await self._runtime_store.async_load()
+            self._runtime_lockouts = saved if isinstance(saved, dict) else {}
+        configured = {str(cfg.get("id") or cfg.get("switch_entity")): cfg.get("switch_entity")
+                      for cfg in configs}
+        await self._save_runtime_lockouts({
+            key: entity for key, entity in self._runtime_lockouts.items()
+            if configured.get(key) == entity
+        })
         for cache in (self._pending, self._history, self._last_event, self._last_action_at, self._last_known_power_w):
             for stale in cache.keys() - keys:
                 del cache[stale]
@@ -235,7 +260,8 @@ class SwitchHubEngine:
             state = self.hass.states.get(switch_entity)
             actual_state = state.state if state else "unavailable"
             actual_on = actual_state == "on"
-            rules_match = self._rules_match(cfg, flow, now_local)
+            window_active, weekday = self._schedule(cfg, now_local)
+            rules_match = self._rules_match(cfg, flow, now_local, weekday)
             override = cfg.get("manual_override", "auto")
             measured_power = self._power_w(power_entity)
             if measured_power is not None and measured_power > 5:
@@ -252,7 +278,9 @@ class SwitchHubEngine:
                 # have an explicit per-device Solar threshold.
                 required_w = 1000.0
 
-            feedback_w = measured_power if measured_power is not None and measured_power > 5 else required_w
+            feedback_w = measured_power if actual_on and measured_power is not None else (
+                learned_power if learned_power is not None else required_w
+            )
             if decision_enabled and trigger == "surplus" and actual_on and rules_match and override == "auto":
                 controlled_solar_on_w += feedback_w
 
@@ -269,6 +297,7 @@ class SwitchHubEngine:
                 "actual_state": actual_state,
                 "last_changed": state.last_changed if state else now_utc,
                 "rules_match": rules_match,
+                "window_active": window_active,
                 "override": override,
                 "conflict": conflict,
                 "measured_power": measured_power,
@@ -277,11 +306,10 @@ class SwitchHubEngine:
                 "feedback_w": max(0.0, feedback_w),
             })
 
-        # Effective pool = what is still being exported, minus current import,
-        # plus the demand of Zeus-controlled SOLAR loads already running.
-        # This prevents an ON device from hiding the solar resource it consumed.
-        effective_surplus_w = max(0.0, export_w - import_w + controlled_solar_on_w)
-        remaining_pool_w = effective_surplus_w
+        # Report the reconstructed solar budget, but keep every running load's
+        # measured draw committed. Only live export can fund a new start.
+        effective_surplus_w = max(0.0, export_w - import_w + controlled_solar_on_w) if grid_valid else 0.0
+        remaining_pool_w = export_w
         result_rows: list[dict[str, Any]] = []
         decisions_changed = False
 
@@ -303,9 +331,7 @@ class SwitchHubEngine:
                 shed_key = item["key"]
                 break
 
-        # Stable registry order is the staging priority. Each eligible SOLAR load
-        # reserves its configured requirement from the pool before the next load
-        # is considered. This makes 1000 W / 1500 W / 2500 W stages deterministic.
+        # Reserve each allowed new start before considering the next priority.
         for item in prepared:
             cfg = item["cfg"]
             key = item["key"]
@@ -334,7 +360,17 @@ class SwitchHubEngine:
                 self._pending.pop(key, None)
                 reason = "Switch state unavailable."
             elif enabled and switch_entity:
-                pool_before = remaining_pool_w
+                rules_match = item["rules_match"]
+                trigger_clear = rules_match is False
+                if trigger == "time":
+                    trigger_clear = trigger_clear or not item["window_active"]
+                elif trigger == "surplus" and grid_valid and rules_match is True:
+                    # Check this device's own live threshold independently of
+                    # other pending allocations or the order in which loads shed.
+                    threshold = required_w if actual_on else 2.0 * required_w
+                    trigger_clear = import_w > 1.0 or export_w + 1.0 < threshold
+
+                locked_out = key in self._runtime_lockouts
                 if item["override"] != "auto":
                     desired_on = item["override"] == "on"
                     reason = f"Manual override: {item['override']}."
@@ -345,11 +381,7 @@ class SwitchHubEngine:
                     desired_on = True
                     reason = "Conditions met."
                 elif trigger == "time":
-                    desired_on = self._time_active(
-                        now_local,
-                        str(cfg.get("on_time") or "22:00"),
-                        str(cfg.get("off_time") or "06:00"),
-                    )
+                    desired_on = item["window_active"]
                     reason = (
                         f"TIME trigger only · window {cfg.get('on_time') or '22:00'}–{cfg.get('off_time') or '06:00'} "
                         f"is {'active' if desired_on else 'inactive'}. Solar staging is ignored in Time mode."
@@ -357,7 +389,10 @@ class SwitchHubEngine:
                 else:
                     available_for_device_w = remaining_pool_w
 
-                    if key == shed_key:
+                    if not grid_valid and not actual_on:
+                        desired_on = False
+                        reason = "Waiting for a valid grid power reading."
+                    elif key == shed_key:
                         desired_on = False
                         reason = (
                             f"SOLAR stage {stage_position} release · live grid export "
@@ -369,7 +404,6 @@ class SwitchHubEngine:
                         # another higher stage is being shed. The next evaluation
                         # uses the new live export and decides again.
                         desired_on = True
-                        remaining_pool_w = max(0.0, remaining_pool_w - required_w)
                         if shed_key:
                             reason = (
                                 f"SOLAR stage {stage_position} held while a higher stage is "
@@ -387,15 +421,14 @@ class SwitchHubEngine:
                         # export and then immediately violating its 600 W floor.
                         start_required_w = required_w * 2.0
                         desired_on = (
-                            import_w <= 1.0
+                            grid_valid and import_w <= 1.0
                             and remaining_pool_w + 1.0 >= start_required_w
                         )
                         if desired_on:
-                            remaining_pool_w = max(0.0, remaining_pool_w - required_w)
                             reason = (
                                 f"SOLAR stage {stage_position} allocated {required_w:.0f} W · "
                                 f"{available_for_device_w:.0f} W available before this stage · "
-                                f"{remaining_pool_w:.0f} W remains above the "
+                                f"{max(0.0, remaining_pool_w - required_w):.0f} W remains after allocation against the "
                                 f"{required_w:.0f} W minimum reserve."
                             )
                         else:
@@ -408,22 +441,25 @@ class SwitchHubEngine:
 
                 elapsed = max(0, (now_utc - item["last_changed"]).total_seconds())
                 max_runtime = cfg.get("max_runtime", 0) * 60
-                if item["override"] != "auto":
-                    self._max_runtime_reached.discard(key)
-                elif not desired_on and not actual_on:
-                    self._max_runtime_reached.discard(key)
-                if item["override"] == "auto" and max_runtime and actual_on and elapsed >= max_runtime:
-                    self._max_runtime_reached.add(key)
-                if key in self._max_runtime_reached:
-                    desired_on = False
-                    reason = "Maximum runtime reached. Waiting for the trigger to clear."
-                elif item["override"] == "auto" and actual_on and not desired_on and elapsed < cfg.get("min_runtime", 0) * 60:
-                    desired_on = True
-                    reason = "Minimum runtime in progress."
+                if locked_out and trigger_clear and not actual_on:
+                    updated = dict(self._runtime_lockouts)
+                    del updated[key]
+                    await self._save_runtime_lockouts(updated)
+                    locked_out = False
+                if item["override"] == "auto":
+                    if not locked_out and max_runtime and actual_on and elapsed >= max_runtime:
+                        await self._save_runtime_lockouts({**self._runtime_lockouts, key: switch_entity})
+                        locked_out = True
+                    if locked_out:
+                        desired_on = False
+                        reason = "Maximum runtime reached. Waiting for the trigger to clear."
+                    elif actual_on and not desired_on and elapsed < cfg.get("min_runtime", 0) * 60:
+                        desired_on = True
+                        reason = "Minimum runtime in progress."
 
                 if desired_on == actual_on or item["override"] != "auto":
                     self._pending.pop(key, None)
-                elif key not in self._max_runtime_reached:
+                elif not locked_out:
                     pending = self._pending.get(key)
                     if pending is None or pending[0] != desired_on:
                         pending = self._pending[key] = (desired_on, now_utc)
@@ -432,14 +468,10 @@ class SwitchHubEngine:
                         reason = "Start delay in progress." if desired_on else "Stop delay in progress."
                         desired_on = actual_on
 
-                if trigger == "surplus" and item["override"] == "auto":
-                    if actual_on and item["rules_match"]:
-                        remaining_pool_w = max(0.0, pool_before - required_w)
-                    elif not desired_on:
-                        remaining_pool_w = pool_before
-                elif not actual_on and desired_on:
-                    # Account for concurrent starts before the grid meter updates.
-                    remaining_pool_w = max(0.0, remaining_pool_w - item["feedback_w"])
+                if not actual_on and desired_on:
+                    # Keep the existing per-device threshold for staged starts.
+                    demand = required_w if trigger == "surplus" and item["override"] == "auto" else item["feedback_w"]
+                    remaining_pool_w = max(0.0, remaining_pool_w - demand)
 
                 if desired_on != actual_on:
                     if zeus_actuation_enabled and self._cooldown_ready(key, now_utc):
@@ -513,7 +545,7 @@ class SwitchHubEngine:
             "devices": result_rows[:30],
             "updated_at": now_utc.isoformat(),
             "anti_chatter_seconds": self.MIN_ACTION_INTERVAL_SECONDS,
-            "solar_staging": "Registry order is priority; configured surplus is the live minimum reserve. Highest active stage sheds first below its floor; new stages start only when their allocation can leave that reserve intact.",
+            "solar_staging": "Live grid export funds new stages by configured priority. Active load remains committed until the grid measurement shows available export.",
             "safety": "Only explicitly enabled Switch Hub devices may be controlled.",
         }
         if decisions_changed:
@@ -522,3 +554,4 @@ class SwitchHubEngine:
 
     def summary(self) -> dict[str, Any]:
         return self.last
+
