@@ -2476,17 +2476,22 @@ class RecorderStateOnlySimpleSensor(SimpleSensor):
             self.async_on_remove(
                 self.hass.bus.async_listen(
                     f"{DOMAIN}_switch_hub_changed",
-                    lambda event: self._handle_coordinator_update(force=True),
+                    self._async_configuration_changed,
                 )
             )
         if self._attr_unique_id == f"{DOMAIN}_energy_mapping":
             self.async_on_remove(
                 self.hass.bus.async_listen(
                     f"{DOMAIN}_mapping_changed",
-                    lambda event: self._handle_coordinator_update(force=True),
+                    self._async_configuration_changed,
                 )
             )
         self._handle_coordinator_update()
+
+    @callback
+    def _async_configuration_changed(self, _event) -> None:
+        """Publish the updated diagnostic on the Home Assistant event loop."""
+        self._handle_coordinator_update(force=True)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
