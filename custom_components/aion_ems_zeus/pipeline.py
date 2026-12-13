@@ -5,6 +5,13 @@ from __future__ import annotations
 from datetime import datetime, timezone, timedelta
 from typing import Any
 import re
+import asyncio
+from copy import deepcopy
+import logging
+import os
+from pathlib import Path
+import shutil
+import tempfile
 
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers import entity_registry as er, device_registry as dr
@@ -1421,10 +1428,16 @@ class DataBus:
         return self.last
 
 
+_DATA_LAKE_LOGGER = logging.getLogger(__name__)
+
+
 class DataLake:
     """Compact minute-level historical energy snapshot store."""
 
-    MAX_SNAPSHOTS = 60 * 24 * 31
+    SNAPSHOT_RETENTION = timedelta(days=31)
+    # A normal 31-day window contains about 2,976 scheduled captures. The
+    # ceiling bounds exceptional manual bursts without defining retention.
+    SNAPSHOT_EMERGENCY_CEILING = 12_000
 
     def __init__(self, hass, event_bus, data_bus) -> None:
         self.hass = hass
@@ -1437,6 +1450,7 @@ class DataLake:
         # DataBus already owns the authoritative registry instance.
         self.registry = data_bus.registry
         self.store = Store(hass, DATA_LAKE_STORAGE_VERSION, DATA_LAKE_STORAGE_KEY)
+        self._capture_save_lock = asyncio.Lock()
         self.data = {
             "schema_version": 3,
             "snapshots": [],
@@ -1447,6 +1461,10 @@ class DataLake:
         self.last = {"status": "Not ready", "snapshot_count": 0}
 
     async def async_load(self):
+        async with self._capture_save_lock:
+            await self._async_load_locked()
+
+    async def _async_load_locked(self):
         stored = await self.store.async_load()
         if stored:
             self.data.update(stored)
@@ -1456,8 +1474,9 @@ class DataLake:
             self.data.setdefault("metadata", {})
         self.data["schema_version"] = 3
         self.data["metadata"].update({"snapshot_retention": "31_days", "daily_summary_retention": "400_days", "auto_capture": "event_driven_with_mapped_energy"})
+        await self._async_prune_raw_snapshots(datetime.now(timezone.utc), startup=True)
         await self._async_seed_total_increasing_today()
-        await self.async_save()
+        await self._async_save_locked()
         self.refresh_summary()
 
 
@@ -1721,8 +1740,82 @@ class DataLake:
             }
 
 
+    @staticmethod
+    def _backup_before_prune(source: Path) -> None:
+        """Preserve the original file once, without exposing a partial copy."""
+        backup = source.with_name(source.name + ".pre-retention.bak")
+        if backup.exists():
+            return
+        with source.open("rb") as original, tempfile.NamedTemporaryFile(
+            dir=source.parent, prefix=".zeus-data-lake-", delete=False
+        ) as pending:
+            temp = Path(pending.name)
+            try:
+                shutil.copyfileobj(original, pending)
+                pending.flush()
+                os.fsync(pending.fileno())
+                pending.close()
+                try:
+                    os.link(temp, backup)
+                except FileExistsError:
+                    pass
+            finally:
+                temp.unlink(missing_ok=True)
+
+    async def _async_prune_raw_snapshots(self, now, *, startup=False, snapshot=None):
+        original = self.data["snapshots"]
+        if snapshot is not None:
+            original = [*original, snapshot]
+        cutoff = now - self.SNAPSHOT_RETENTION
+        eligible = []
+        invalid = 0
+        for row in original:
+            try:
+                stamp = datetime.fromisoformat(row["timestamp"])
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+            except (KeyError, TypeError, ValueError):
+                invalid += 1
+                continue
+            if cutoff <= stamp <= now:
+                eligible.append((stamp, row))
+            elif stamp > now:
+                invalid += 1
+        eligible.sort(key=lambda entry: entry[0])
+        overflow = max(0, len(eligible) - self.SNAPSHOT_EMERGENCY_CEILING)
+        retained = [row for _, row in eligible[overflow:]]
+        if ((startup and len(retained) < len(original)) or overflow) and self.store.path:
+            source = Path(self.store.path)
+            try:
+                await self.hass.async_add_executor_job(self._backup_before_prune, source)
+            except FileNotFoundError:
+                if startup:
+                    raise
+                # A fresh installation may have no previous save to back up.
+        self.data["snapshots"] = retained
+        meta = self.data["metadata"]
+        if overflow or invalid:
+            _DATA_LAKE_LOGGER.warning(
+                "Data Lake snapshot retention removed %d rows at the emergency ceiling "
+                "(%d rows maximum) and %d invalid timestamps",
+                overflow, self.SNAPSHOT_EMERGENCY_CEILING, invalid,
+            )
+        meta["snapshot_retention_diagnostics"] = {
+            "ceiling": self.SNAPSHOT_EMERGENCY_CEILING,
+            "at_ceiling": len(retained) == self.SNAPSHOT_EMERGENCY_CEILING,
+            "ceiling_dropped_total": meta.get("snapshot_retention_diagnostics", {}).get(
+                "ceiling_dropped_total", 0
+            ) + overflow,
+        }
+
     async def async_save(self):
-        await self.store.async_save(self.data)
+        async with self._capture_save_lock:
+            await self._async_save_locked()
+
+    async def _async_save_locked(self):
+        # Store can wait for its own write lock and retains the submitted object
+        # for final writes. Live updates must never mutate that object.
+        await self.store.async_save(deepcopy(self.data))
 
     @staticmethod
     def _w(flows, key):
@@ -2113,6 +2206,10 @@ class DataLake:
         return out
 
     async def async_capture_snapshot(self):
+        async with self._capture_save_lock:
+            return await self._async_capture_snapshot_locked()
+
+    async def _async_capture_snapshot_locked(self):
         bus = self.data_bus.summary()
         if bus.get("status") != "Ready":
             bus = self.data_bus.refresh()
@@ -2143,8 +2240,7 @@ class DataLake:
             "flows": compact_flows,
             "devices": [self._device_snapshot(d) for d in bus.get("registered_devices", [])],
         }
-        self.data["snapshots"].append(snap)
-        self.data["snapshots"] = self.data["snapshots"][-self.MAX_SNAPSHOTS:]
+        await self._async_prune_raw_snapshots(now, snapshot=snap)
         day = snap["timestamp"][:10]
         daily = self.data["daily_summaries"].setdefault(day, {
             "date": day, "snapshot_count": 0, "quality_sum": 0,
@@ -2327,7 +2423,7 @@ class DataLake:
         daily_keys = sorted(self.data["daily_summaries"])
         for old_day in daily_keys[:-400]:
             self.data["daily_summaries"].pop(old_day, None)
-        await self.async_save()
+        await self._async_save_locked()
         self.refresh_summary()
         self.event_bus.publish("DataLakeSnapshotCaptured", "DataLake", {"snapshot_count": len(self.data["snapshots"])})
         return snap
@@ -2342,6 +2438,9 @@ class DataLake:
             "snapshot_count": len(snaps),
             "daily_summary_count": len(daily),
             "device_daily_summary_count": len(self.data.get("device_daily_summaries", {})),
+            "snapshot_retention_diagnostics": self.data["metadata"].get(
+                "snapshot_retention_diagnostics", {}
+            ),
             "latest_snapshot": latest,
             "latest_quality_score": latest.get("quality_score") if latest else None,
             "recent_daily_summaries": {d: daily[d] for d in recent_days},
