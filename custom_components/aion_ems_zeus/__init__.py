@@ -813,6 +813,90 @@ async def _websocket_solar_day_history(hass, connection, msg) -> None:
 
 
 
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/ev_charge_day_history"})
+@websocket_api.async_response
+async def _websocket_ev_charge_day_history(hass, connection, msg) -> None:
+    """Return today's five-minute peak power samples for mapped chargers."""
+    from datetime import timedelta
+    from math import isfinite
+    from homeassistant.components.recorder import get_instance, history
+    from homeassistant.components.recorder.util import session_scope
+    from homeassistant.util import dt as dt_util
+
+    core = hass.data.get(DOMAIN, {}).get("core")
+    if core is None:
+        connection.send_error(msg["id"], "not_ready", "Zeus is not ready")
+        return
+
+    meters = {}
+    for device in core.registry.data.get("devices", []):
+        kind = str(device.get("type") or device.get("role") or device.get("category") or "")
+        kind = kind.strip().lower().replace("-", "_").replace(" ", "_")
+        entity_id = device.get("power_entity")
+        if kind in {"ev_charger", "car_charger", "vehicle_charger"} and entity_id:
+            meters[str(device["id"])] = entity_id
+
+    now = dt_util.now()
+    midnight = dt_util.start_of_local_day(now)
+    start = dt_util.as_utc(midnight)
+    end = dt_util.as_utc(dt_util.start_of_local_day(now + timedelta(days=1)))
+    ids = list(dict.fromkeys(meters.values()))
+
+    def query():
+        with session_scope(hass=hass, read_only=True) as session:
+            return history.get_significant_states_with_session(
+                hass, session, start, dt_util.as_utc(now), ids, None, True, False, False, True
+            )
+
+    try:
+        raw = await get_instance(hass).async_add_executor_job(query) if ids else {}
+    except Exception:
+        connection.send_error(msg["id"], "recorder_query_failed", "Charging history is unavailable")
+        return
+
+    series = {}
+    scales = {"w": 1, "kw": 1000, "mw": 1000000}
+    for entity_id in ids:
+        current = hass.states.get(entity_id)
+        unit = current.attributes.get("unit_of_measurement") if current else None
+        samples = []
+        for state in raw.get(entity_id, []):
+            stamp = state.last_changed or state.last_updated
+            if stamp is None:
+                continue
+            scale = scales.get(str(state.attributes.get("unit_of_measurement") or unit or "").lower())
+            try:
+                value = float(state.state) * scale if scale is not None else None
+            except (TypeError, ValueError):
+                value = None
+            if value is not None and (not isfinite(value) or value < 0):
+                value = None
+            samples.append((max(0, (stamp - start).total_seconds()), value))
+        # Keep transitions and gaps. Within each five-minute interval, keep
+        # the first, peak, and last readings for each uninterrupted segment.
+        rows = []
+        bucket = []
+        for sample in sorted(samples, key=lambda item: item[0]):
+            if bucket and (sample[1] is None or sample[0] // 300 != bucket[0][0] // 300):
+                rows.extend(sorted({bucket[0], max(bucket, key=lambda item: item[1]), bucket[-1]}))
+                bucket = []
+            if sample[1] is None:
+                if not rows or rows[-1][1] is not None:
+                    rows.append(sample)
+            else:
+                bucket.append(sample)
+        if bucket:
+            rows.extend(sorted({bucket[0], max(bucket, key=lambda item: item[1]), bucket[-1]}))
+        series[entity_id] = rows
+
+    connection.send_result(msg["id"], {
+        "series": {device_id: series[entity_id] for device_id, entity_id in meters.items()},
+        "seconds": (end - start).total_seconds(),
+        "through": (dt_util.as_utc(now) - start).total_seconds(),
+        "start": start.isoformat(),
+    })
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/grid_day_history"})
 @websocket_api.async_response
 async def _websocket_grid_day_history(hass, connection, msg) -> None:
@@ -1555,7 +1639,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title="AION EMS Zeus",
         sidebar_icon="mdi:lightning-bolt",
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=device-intelligence-layout-2",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=ev-charger-finance-coverage-1",
         config={"version": version, "domain": DOMAIN},
         require_admin=False,
     )
@@ -1566,7 +1650,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=device-intelligence-layout-2",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=ev-charger-finance-coverage-1",
         config={"version": version, "domain": DOMAIN, "forecast_lab": True},
         require_admin=True,
     )
@@ -1579,7 +1663,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-command-center",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=device-intelligence-layout-2",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=ev-charger-finance-coverage-1",
         config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
         require_admin=False,
     )
@@ -1775,6 +1859,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         websocket_api.async_register_command(hass, _websocket_heat_pump_monthly_energy)
         websocket_api.async_register_command(hass, _websocket_solar_day_history)
         websocket_api.async_register_command(hass, _websocket_grid_day_history)
+        websocket_api.async_register_command(hass, _websocket_ev_charge_day_history)
         websocket_api.async_register_command(hass, _websocket_battery_day_history)
         hass.data[_WEBSOCKET_REGISTERED] = True
     await _async_register_frontend(hass, core.version)

@@ -112,6 +112,8 @@ class RegistryEngine:
             "source_pump_speed_entity", "heat_carrier_pump_speed_entity", "compressor_activity_entity", "heating_active_entity",
             "compressor_speed_entity", "compressor_target_speed_entity",
             "dhw_target_temperature_entity",
+            "buffer_temperature_entity",
+            "water_flow_rate_entity",
         )
         for device in self.data.get("devices", []):
             # v14.8.10.5: Zeus Direct Modbus owns the live ELWA power and
@@ -259,6 +261,8 @@ class RegistryEngine:
         compressor_speed_entity: str | None = None,
         compressor_target_speed_entity: str | None = None,
         dhw_target_temperature_entity: str | None = None,
+        buffer_temperature_entity: str | None = None,
+        water_flow_rate_entity: str | None = None,
         controllable: bool = False,
         control_permission: bool = False,
         control_dual_permission_armed: bool = False,
@@ -401,6 +405,8 @@ class RegistryEngine:
             "compressor_speed_entity": compressor_speed_entity,
             "compressor_target_speed_entity": compressor_target_speed_entity,
             "dhw_target_temperature_entity": dhw_target_temperature_entity,
+            "buffer_temperature_entity": buffer_temperature_entity,
+            "water_flow_rate_entity": water_flow_rate_entity,
             "created_by": "aion_ems",
             "site_id": "home",
         }
@@ -533,6 +539,8 @@ class RegistryEngine:
             "source_in_temperature_entity": ("temperature", {"°C", "C", "°F", "F", "K"}),
             "source_out_temperature_entity": ("temperature", {"°C", "C", "°F", "F", "K"}),
             "dhw_target_temperature_entity": ("temperature", {"°C", "C", "°F", "F", "K"}),
+            "buffer_temperature_entity": ("temperature", {"°C", "C", "°F", "F", "K"}),
+            "water_flow_rate_entity": ("volume_flow_rate", {"L/h", "L/min", "L/s", "l/h", "l/min", "l/s", "m³/h", "m³/min", "m³/s"}),
         }
         for key, (expected_class, units) in heat_pump_optional.items():
             entity_id = device.get(key)
