@@ -2,7 +2,7 @@
 
 DOMAIN = "aion_ems_zeus"
 NAME = "AION EMS"
-VERSION = "16.1.10"
+VERSION = "16.1.18"
 
 PLATFORMS = ["sensor"]
 
@@ -79,6 +79,7 @@ PANEL_URL_PATH = "aion-ems"
 ENERGY_FLOW_PANEL_URL_PATH = "aion-ems-energy-flow"
 FORECAST_LAB_PANEL_URL_PATH = "aion-ems-zeus-forecast-lab"
 COMMAND_CENTER_PANEL_URL_PATH = "aion-ems-zeus-kiosk"
+KIOSK3_PANEL_URL_PATH = "aion-ems-zeus-kiosk3"
 
 SERVICE_LIFECYCLE_STATUS = "lifecycle_status"
 

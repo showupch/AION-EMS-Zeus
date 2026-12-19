@@ -12,7 +12,7 @@ from homeassistant.components.panel_custom import async_register_panel
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 
-from .const import DOMAIN, ENERGY_FLOW_PANEL_URL_PATH, COMMAND_CENTER_PANEL_URL_PATH, FORECAST_LAB_PANEL_URL_PATH, PLATFORMS
+from .const import DOMAIN, ENERGY_FLOW_PANEL_URL_PATH, COMMAND_CENTER_PANEL_URL_PATH, KIOSK3_PANEL_URL_PATH, FORECAST_LAB_PANEL_URL_PATH, PLATFORMS
 from .climate_schedule import ClimateScheduleManager, ClimateStorageError
 from .core import AionCore
 from .services import async_setup_services, async_unload_services
@@ -1639,7 +1639,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title="AION EMS Zeus",
         sidebar_icon="mdi:lightning-bolt",
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=ev-charger-finance-coverage-1",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=energy-flow-lines-house-1",
         config={"version": version, "domain": DOMAIN},
         require_admin=False,
     )
@@ -1650,7 +1650,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=ev-charger-finance-coverage-1",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=energy-flow-lines-house-1",
         config={"version": version, "domain": DOMAIN, "forecast_lab": True},
         require_admin=True,
     )
@@ -1663,7 +1663,20 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-command-center",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=ev-charger-finance-coverage-1",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=energy-flow-lines-house-1",
+        config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
+        require_admin=False,
+    )
+
+    # Full-screen Energy Flow Kiosk 3. The Interface launcher also supports
+    # in-place fullscreen, while this panel provides a direct kiosk URL.
+    await async_register_panel(
+        hass,
+        frontend_url_path=KIOSK3_PANEL_URL_PATH,
+        webcomponent_name="aion-ems-zeus-kiosk3",
+        sidebar_title=None,
+        sidebar_icon=None,
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=energy-flow-lines-house-1",
         config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
         require_admin=False,
     )
