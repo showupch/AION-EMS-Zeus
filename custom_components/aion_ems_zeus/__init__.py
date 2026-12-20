@@ -1639,7 +1639,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title="AION EMS Zeus",
         sidebar_icon="mdi:lightning-bolt",
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=energy-flow-lines-house-1",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=gas-tariff-persistence",
         config={"version": version, "domain": DOMAIN},
         require_admin=False,
     )
@@ -1650,7 +1650,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=energy-flow-lines-house-1",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=gas-tariff-persistence",
         config={"version": version, "domain": DOMAIN, "forecast_lab": True},
         require_admin=True,
     )
@@ -1663,7 +1663,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-command-center",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=energy-flow-lines-house-1",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=gas-tariff-persistence",
         config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
         require_admin=False,
     )
@@ -1676,7 +1676,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-kiosk3",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=energy-flow-lines-house-1",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=gas-tariff-persistence",
         config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
         require_admin=False,
     )
@@ -1839,6 +1839,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await async_start_radiation_evidence(hass, entry, _async_radiation_shadow_result)
 
     if not hass.data.get(_WEBSOCKET_REGISTERED):
+        from .gas_integration import gas_history
+        websocket_api.async_register_command(hass, gas_history)
         websocket_api.async_register_command(hass, _websocket_climate_schedules)
         websocket_api.async_register_command(hass, _websocket_climate_control)
         websocket_api.async_register_command(hass, _websocket_set_climate_control)
