@@ -711,3 +711,66 @@ refresh_heat_pump_total_input_year:
       required: false
       selector:
         text: null
+
+save_gas_profile:
+  name: Save gas profile
+  description: Enable or disable independent, read-only metered gas accounting and optionally save a dated usage tariff. Does not affect electrical configuration or control boilers.
+  fields:
+    enabled:
+      name: Enable gas
+      selector:
+        boolean:
+    tariff_only:
+      name: Save tariff for the configured meter
+      selector:
+        boolean:
+    confirm_replace:
+      name: Confirm replacement of the same effective date
+      selector:
+        boolean:
+    meter:
+      name: Cumulative gas meter
+      selector:
+        entity:
+          domain: sensor
+    boiler:
+      name: Optional read-only boiler status entity
+      selector:
+        text:
+    save_rate:
+      name: Save dated tariff
+      selector:
+        boolean:
+    effective_date:
+      name: Effective local date
+      selector:
+        text:
+    basis:
+      name: Billing unit
+      selector:
+        select:
+          options:
+            - kWh
+            - m³
+    factor:
+      name: Supplier conversion factor in kWh per cubic metre (optional)
+      selector:
+        text:
+    price:
+      name: Usage price per billing unit (optional)
+      selector:
+        text:
+    currency:
+      name: Currency code
+      selector:
+        text:
+
+clear_gas_test_profile:
+  name: Clear simulated gas profile
+  description: Remove only the disabled sensor.zeus_test_gas_meter simulation mapping and its test tariffs. No Recorder history or electrical configuration is deleted. Real gas meters cannot be cleared by this action.
+  fields:
+    confirm:
+      name: Confirm removal of the simulated gas profile
+      required: true
+      selector:
+        boolean:

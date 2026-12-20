@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import voluptuous as vol
 
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
@@ -1395,6 +1396,74 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         core.refresh_pipeline()
         await _refresh_aion_entities(hass)
 
+    gas_profile_lock = asyncio.Lock()
+
+    async def save_gas_profile(call: ServiceCall) -> dict:
+        """Persist optional gas mapping and dated rates, without touching electricity."""
+        from .gas_energy import update_profile
+        from homeassistant.util import dt as dt_util
+        async with gas_profile_lock:
+            core = _core(hass)
+            settings = core.registry.data.setdefault("home_settings", {})
+            had_profile = "gas_profile" in settings
+            old_value = settings.get("gas_profile")
+            old = old_value or {}
+            data = dict(call.data)
+            if data.get("tariff_only"):
+                if not old.get("enabled") or not old.get("meter"):
+                    raise HomeAssistantError("Enable and save a gas meter before saving a tariff.")
+                if not data.get("effective_date") or all(data.get(key) in (None, "") for key in ("price", "factor")):
+                    raise HomeAssistantError("Enter an effective date and a gas price or conversion factor.")
+                data.update(enabled=True, meter=old["meter"], boiler=old.get("boiler", ""), save_rate=True)
+            elif "enabled" not in data:
+                raise HomeAssistantError("Specify whether gas support is enabled.")
+            meter = data.get("meter", "")
+            state = hass.states.get(meter) if meter else None
+            electrical = set(v for v in (core.energy_mapping.summary().get("mappings") or {}).values() if isinstance(v, str))
+            try:
+                profile = update_profile(old, data, state.attributes if state else {}, dt_util.now().date(), electrical)
+            except (ValueError, TypeError) as exc:
+                raise HomeAssistantError(str(exc)) from exc
+            settings["gas_profile"] = profile
+            try:
+                await core.registry.async_save()
+                stored = await core.registry.store.async_load()
+                saved = (stored or {}).get("home_settings", {}).get("gas_profile")
+                if saved != profile:
+                    raise HomeAssistantError("Gas settings could not be verified in storage.")
+            except Exception:
+                if had_profile:
+                    settings["gas_profile"] = old_value
+                else:
+                    settings.pop("gas_profile", None)
+                raise
+            core.settings_api.refresh()
+            hass.data[DOMAIN].pop("gas_history_cache", None)
+            await hass.services.async_call("homeassistant", "update_entity", {"entity_id": ["sensor.aion_ems_zeus_settings_api", "sensor.aion_ems_zeus_registry_summary"]}, blocking=True)
+            return {"gas_profile": saved}
+
+    async def clear_gas_test_profile(call: ServiceCall) -> None:
+        """Remove the disabled reserved simulation mapping, never Recorder data."""
+        from .gas_energy import validate_test_profile_removal
+        async with gas_profile_lock:
+            core = _core(hass)
+            settings = core.registry.data.setdefault("home_settings", {})
+            old = settings.get("gas_profile") or {}
+            try:
+                validate_test_profile_removal(old, call.data["confirm"])
+            except ValueError as exc:
+                raise HomeAssistantError(str(exc)) from exc
+            settings.pop("gas_profile", None)
+            try:
+                await core.registry.async_save()
+            except Exception:
+                # Do not discard the mapping in memory if persistence failed.
+                settings.setdefault("gas_profile", old)
+                raise
+            core.settings_api.refresh()
+            hass.data[DOMAIN].pop("gas_history_cache", None)
+            await hass.services.async_call("homeassistant", "update_entity", {"entity_id": ["sensor.aion_ems_zeus_settings_api", "sensor.aion_ems_zeus_registry_summary"]}, blocking=True)
+
     async def save_pv_arrays(call: ServiceCall) -> None:
         """Store per-array geometry only; never modify active forecasts."""
         core = _core(hass)
@@ -1764,6 +1833,17 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         hass, DOMAIN, "set_solar_forecast_engine", set_solar_forecast_engine,
         schema=vol.Schema({vol.Required("mode"): vol.In(["legacy", "v2"])}),
     )
+    async_register_admin_service(hass, DOMAIN, "save_gas_profile", save_gas_profile,
+        schema=vol.Schema({vol.Optional("enabled"): cv.boolean, vol.Optional("meter"): cv.string,
+            vol.Optional("tariff_only", default=False): cv.boolean,
+            vol.Optional("confirm_replace", default=False): cv.boolean,
+            vol.Optional("boiler"): cv.string, vol.Optional("save_rate", default=False): cv.boolean,
+            vol.Optional("effective_date"): cv.string, vol.Optional("basis"): vol.In(["kWh", "m³"]),
+            vol.Optional("factor"): vol.Any(None, cv.string, float, int),
+            vol.Optional("price"): vol.Any(None, cv.string, float, int),
+            vol.Optional("currency"): cv.string}), supports_response=SupportsResponse.OPTIONAL)
+    async_register_admin_service(hass, DOMAIN, "clear_gas_test_profile", clear_gas_test_profile,
+        schema=vol.Schema({vol.Required("confirm"): cv.boolean}))
     async_register_admin_service(hass, DOMAIN, "save_pv_arrays", save_pv_arrays, schema=vol.Schema({vol.Required("arrays"): list}))
     async_register_admin_service(hass, DOMAIN, SERVICE_SAVE_HOME_PROFILE, save_home_profile, schema=vol.Schema({
         vol.Optional("owner_name", default=""): cv.string,
@@ -2122,6 +2202,8 @@ async def async_unload_services(hass: HomeAssistant) -> None:
         SERVICE_REFRESH_LEARNING_PREVIEW,
         SERVICE_SAVE_WEATHER_SOURCE, SERVICE_CLEAR_WEATHER_SOURCE,
         SERVICE_SAVE_TARIFF_SETTINGS, SERVICE_CLEAR_TARIFF_SETTINGS, SERVICE_SAVE_HOME_PROFILE,
+        "save_gas_profile",
+        "clear_gas_test_profile",
         "save_pv_arrays",
     SERVICE_SAVE_BATTERY_CAPACITY,
     SERVICE_SAVE_HOME_PROFILE,
