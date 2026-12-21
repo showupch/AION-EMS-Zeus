@@ -8,7 +8,7 @@
 
 *Monitor. Understand. Forecast. Optimize. Learn.*
 
-An integrated energy management platform bringing together solar production, battery storage, household consumption, EV charging, heat pumps, financial intelligence, weather intelligence, adaptive forecasting and energy optimization within Home Assistant.
+An integrated energy management platform bringing together solar production, battery storage, household consumption, EV charging, heat pumps, optional natural gas monitoring, financial intelligence, weather intelligence, adaptive forecasting and energy optimization within Home Assistant.
 
 [![Latest release](https://img.shields.io/github/v/release/showupch/AION-EMS-Zeus?label=stable%20release)](https://github.com/showupch/AION-EMS-Zeus/releases/latest)
 [![GitHub stars](https://img.shields.io/github/stars/showupch/AION-EMS-Zeus?style=flat)](https://github.com/showupch/AION-EMS-Zeus/stargazers)
@@ -17,7 +17,7 @@ An integrated energy management platform bringing together solar production, bat
 ![Research](https://img.shields.io/badge/research-active-blue)
 ![Adaptive Learning](https://img.shields.io/badge/adaptive%20learning-supported-blue)
 
-**[Installation](#installation)** · **[Features](#what-zeus-does)** · **[Finance Intelligence](#finance-intelligence)** · **[Forecast Intelligence](#forecast-intelligence)** · **[Latest Release](https://github.com/showupch/AION-EMS-Zeus/releases/latest)**
+**[Installation](#installation)** · **[Features](#what-zeus-does)** · **[Gas Monitoring](#gas-monitoring)** · **[Finance Intelligence](#finance-intelligence)** · **[Forecast Intelligence](#forecast-intelligence)** · **[Energy Flow](#energy-flow--responsive-layouts)** · **[Latest Release](https://github.com/showupch/AION-EMS-Zeus/releases/latest)**
 
 </div>
 
@@ -34,6 +34,7 @@ Zeus is designed for modern residential energy systems combining:
 - Grid import and export.
 - Electric vehicle charging.
 - Heat pumps and domestic hot water.
+- Optional natural gas meters for independent consumption and usage-cost monitoring.
 - Smart switches and controllable electrical loads.
 - Local weather stations and weather forecast providers.
 - Electricity tariffs and energy financial management.
@@ -56,12 +57,13 @@ Zeus is an independent community project and is not an official Home Assistant C
 
 | Area | Functionality |
 | --- | --- |
-| ☀️ Solar & energy flow | Live PV production, household consumption, grid import/export and battery energy flows |
+| ☀️ Solar & energy flow | Live PV production, individual mapped arrays, household demand, grid import/export and battery power flows |
 | 🔋 Battery Intelligence | Battery status, charging/discharging analysis, financial contribution and energy projections |
 | 🚗 EV charging | Individual charger monitoring, consumption and energy management |
 | 🔌 Switch Hub | Configurable electrical loads and solar surplus-based device management |
 | ♨️ Heat Pump Intelligence | Electrical and thermal measurements, COP, efficiency, compressor activity and runtime analysis |
 | 🚿 Domestic hot water | DHW monitoring, consumption and financial analysis |
+| 🔥 Gas monitoring | Optional metered gas consumption in m³ or kWh, historical charts, supplier tariffs and usage charges |
 | ⚡ Grid management | Import/export monitoring, energy balance and grid dependency analysis |
 | 🏠 Household consumption | Live consumption, historical analysis and demand forecasting |
 | 📈 Energy Analytics | Daily, weekly, monthly and yearly energy statistics |
@@ -70,13 +72,13 @@ Zeus is an independent community project and is not an official Home Assistant C
 | 📊 Forecast versus Reality | Historical comparison of predicted and measured energy production |
 | 🧠 Adaptive Learning | Evidence collection, historical evaluation and prospective shadow validation |
 | 🎯 Energy Planning | Solar surplus windows, battery projections and device suitability analysis |
-| 💰 Finance Intelligence | Energy costs, tariffs, export revenue and financial performance |
+| 💰 Finance Intelligence | Electricity costs, optional gas usage charges, historical tariffs, export revenue and financial performance |
 | 📉 System Payback | Investment analysis, indicative payback and estimated investment recovery |
 | 🔌 Device Economics | Individual device consumption and financial attribution |
 | 🧠 Energy Intelligence | Observations, data-quality checks, learning diagnostics and decision support |
 | 🤖 Zeus Copilot | Intelligent assistance and evidence-based explanations |
 | 🕒 Day Status | Daily energy, financial and equipment activity summaries |
-| 🖥️ Command Center & Kiosk | Unified energy visualization and dedicated kiosk interface |
+| 🖥️ Command Center & Energy Flow | Visual energy ecosystem, directional power flows and dedicated large-display views |
 
 Feature availability depends on the configured Home Assistant entities and equipment.
 
@@ -92,11 +94,37 @@ Detailed release notes, improvements, compatibility information and installation
 
 ---
 
+## Gas Monitoring
+
+Zeus supports optional, independent natural gas monitoring alongside electrical energy management.
+
+### Metering and statistics
+
+- Map a compatible cumulative gas meter from Home Assistant.
+- Track measured gas volume (m³) and energy (kWh), according to the available meter and conversion data.
+- Convert measured gas volume to energy using the configured supplier conversion factor (kWh/m³).
+- Review hourly or daily consumption charts using the selected day, week, month or accounting year.
+- Review gas volume, energy and usage charges in the dedicated Gas Statistics and Finance views.
+- Preserve historical data and distinguish measured zero consumption from incomplete or missing Recorder intervals.
+
+### Gas tariffs and financial integration
+
+- Configure supplier pricing per m³ or kWh, according to the available measurements.
+- Save dated gas tariffs and conversion factors so that historical usage charges reflect the applicable rate.
+- Display combined electricity and gas net energy charges only when the compared periods have complete compatible coverage and matching currencies.
+- Gas usage charges exclude fixed fees; the current incomplete Recorder hour is excluded.
+
+Gas monitoring is read-only and does not control gas boilers. It does not alter electrical energy accounting, device management or forecasting. Gas support is optional; homes without a gas meter can continue using Zeus as before.
+
+The initial public gas implementation is available in [v16.1.23](https://github.com/showupch/AION-EMS-Zeus/releases/tag/v16.1.23) for extended community testing with physical meters and different supplier billing configurations.
+
+---
+
 ## Finance Intelligence
 
 Understanding energy consumption is only part of intelligent energy management. Understanding its financial impact is equally important.
 
-Finance Intelligence brings energy measurements, electricity tariffs, historical accounting and investment analysis together.
+Finance Intelligence brings energy measurements, electricity tariffs, optional gas usage charges, historical accounting and investment analysis together.
 
 ### Financial analysis
 
@@ -105,6 +133,7 @@ Finance Intelligence brings energy measurements, electricity tariffs, historical
 - Battery energy contribution.
 - Export revenue.
 - Standing electricity charges.
+- Optional metered gas usage charges and combined net energy charges where supported by complete evidence.
 - Net grid expenditure.
 - Covered gross avoided import costs.
 - Grid-only cost comparisons.
@@ -408,6 +437,7 @@ Zeus follows an evidence-driven approach to energy measurements and historical a
 - Ambiguous legacy records may be excluded from diagnostic comparisons.
 - Incomplete Recorder source sets cannot qualify as complete measurement evidence.
 - Partial financial coverage is clearly identified.
+- Missing gas meter intervals are not treated as zero; gas energy and cost depend on applicable conversion data and tariffs.
 - Unsupported financial results remain unavailable.
 
 The objective is not to maximize the number of available calculations, but to ensure that the results Zeus presents are supported by evidence.
@@ -450,6 +480,7 @@ Available functionality includes:
 - Daily, weekly, monthly and yearly energy statistics.
 - Heating and DHW thermal energy.
 - Heat pump electrical consumption.
+- Optional metered gas volume, energy and usage charges.
 - COP and compressor performance.
 - Energy costs and estimated financial benefits.
 - Forecast accuracy and historical comparisons.
@@ -480,6 +511,25 @@ Unavailable or partially covered calculations are clearly identified.
 
 ---
 
+## Energy Flow & Responsive Layouts
+
+Zeus combines live energy visualization with dedicated operational views for desktop, mobile and large displays. Energy flow scenes use directional connections to make active power transfers easy to understand, with measured power values for the mapped solar, house, grid, battery and equipment entities.
+
+The latest layout development focuses on a consistent, compact experience: less empty space, readable values, aligned cards and fewer redundant indicators.
+
+### New app layouts — in internal testing
+
+The following refreshed layouts are being tested for a future public release:
+
+- **App landing page:** A live energy flow scene at the top, with individual PV array power where mapped.
+- **Day Status → Live:** A directional flow scene connecting solar, grid, the house, EV chargers, heat pump and flexible loads, replacing the separate gauges.
+- **Day Status → Battery:** A live battery–house–grid scene with charging and discharging direction, battery state, state of charge, and energy charged and discharged today, replacing four separate summary cards.
+- **Mobile layout:** Compact, responsive flow scenes designed for the available screen width.
+
+Only mapped equipment and supported measurement data are displayed. Directional flow visualization is not a claim of source-level energy attribution.
+
+---
+
 ## Command Center & Kiosk
 
 The Zeus Command Center provides a unified visualization of the home's energy ecosystem.
@@ -495,7 +545,7 @@ The Zeus Command Center provides a unified visualization of the home's energy ec
 - Weather and forecast information.
 - Energy activity timeline.
 
-The dedicated kiosk interface is designed for continuous energy monitoring on larger displays.
+The dedicated kiosk interfaces include the Command Center and Energy Flow views for continuous energy monitoring on larger displays.
 
 Responsive interfaces support desktop and mobile access, while dedicated kiosk layouts are designed for landscape displays.
 
@@ -617,21 +667,21 @@ For current development milestones and release information, see [GitHub Releases
 
 ## Installation
 
-### HACS (recommended)
+### Home Assistant Marketplace (recommended)
 
-**AION EMS Zeus is available through the HACS default catalog.**
+**AION EMS Zeus is available through the HACS catalog in Home Assistant's Marketplace.**
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?repository=AION-EMS-Zeus&category=Integration&owner=showupch)
 
 1. Install **HACS** in Home Assistant if you have not already.
-2. Open **HACS** and search for **AION EMS Zeus**.
+2. Open **Marketplace** (provided by HACS) and search for **AION EMS Zeus**.
 3. Install the integration.
 4. Restart Home Assistant.
 5. Go to **Settings → Devices & services → Add integration**.
 6. Search for **AION EMS Zeus**.
 7. Complete the configuration flow and map the relevant Home Assistant entities.
 
-If the integration does not appear in HACS, add this repository as a custom repository of category **Integration**:
+If the integration does not appear in the Marketplace, add this repository as a custom repository of category **Integration**:
 
 https://github.com/showupch/AION-EMS-Zeus
 
@@ -642,7 +692,7 @@ See [HACS setup notes](HACS_SETUP.md) for additional installation details.
 ### Updating an existing installation
 
 1. Back up Home Assistant.
-2. Open HACS.
+2. Open Marketplace.
 3. Update AION EMS Zeus to the latest stable release.
 4. Restart Home Assistant.
 5. Refresh your browser if necessary.
@@ -686,10 +736,11 @@ After installation:
 4. Configure compatible weather entities where supported.
 5. Configure your photovoltaic installation geometry, including individual arrays where applicable.
 6. Configure electricity tariffs and the appropriate financial accounting start date.
-7. Configure investment information if you want to use System Payback.
-8. Explore Forecast Intelligence and Energy Intelligence.
-9. Enable optional learning and management features deliberately, verifying their required sensors, permissions and operating limits.
-10. Allow Zeus to collect sufficient real-world evidence before evaluating adaptive forecast performance.
+7. If you have a gas meter, optionally enable gas monitoring, map the cumulative meter and configure the correct supplier conversion factor and dated usage tariff.
+8. Configure investment information if you want to use System Payback.
+9. Explore the Energy Flow, Forecast Intelligence and Energy Intelligence views.
+10. Enable optional learning and management features deliberately, verifying their required sensors, permissions and operating limits.
+11. Allow Zeus to collect sufficient real-world evidence before evaluating adaptive forecast performance.
 
 ### Data quality matters
 
@@ -753,6 +804,7 @@ Check the mapped entities for:
 - Recorder history availability.
 - Measurement evidence qualification.
 - Electricity tariffs and accounting boundaries.
+- Gas meter units, cumulative counter changes, Recorder coverage and dated supplier tariffs.
 - Heat pump sensor operating-state definitions.
 
 If historical forecast comparisons or financial results are unavailable, verify that sufficient valid measurement evidence exists.
@@ -788,6 +840,8 @@ Contributions are welcome, including:
 - Energy management feature suggestions.
 - Financial analysis feedback.
 - Heat pump compatibility feedback.
+- Gas meter compatibility and supplier tariff feedback.
+- Desktop and mobile layout feedback.
 - Forecast validation observations.
 - Real-world learning and stability feedback.
 
