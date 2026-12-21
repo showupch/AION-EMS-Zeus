@@ -1,6 +1,7 @@
 <div align="center">
 
-<img width="1207" height="781" alt="AION EMS Zeus Dashboard" src="https://github.com/user-attachments/assets/3b7b15d5-8ff1-416c-991e-357597be5deb" />
+<img width="941" height="625" alt="image" src="https://github.com/user-attachments/assets/116c15e9-f2d7-41f2-b499-bb03f7d130eb" />
+
 
 # ⚡ AION EMS Zeus
 
