@@ -1,63 +1,49 @@
-# AION EMS Zeus — HACS Foundation
+# AION EMS Zeus — Marketplace Setup
 
-Version: `14.8.0`
+AION EMS Zeus is available in the Home Assistant Marketplace. Make sure Marketplace is installed and available in your Home Assistant instance before installing Zeus.
 
-This repository is prepared for installation as a **HACS custom repository**.
+## Install from Marketplace
 
-## Repository
+1. Open **Marketplace** in Home Assistant.
+2. Search for **AION EMS Zeus**.
+3. Open the integration and install it.
+4. Restart Home Assistant.
+5. Go to **Settings → Devices & services → Add integration**.
+6. Search for **AION EMS Zeus** and complete the configuration flow.
 
-`https://github.com/showupch/AION-EMS-Zeus`
+[Open AION EMS Zeus in Marketplace](https://my.home-assistant.io/redirect/hacs_repository/?repository=AION-EMS-Zeus&category=Integration&owner=showupch)
 
-## Add Zeus to HACS
+## Add a custom repository if needed
 
-1. Make sure HACS is installed in Home Assistant.
-2. Open **HACS → Integrations**.
-3. Open the HACS menu and choose **Custom repositories**.
-4. Add:
-   `https://github.com/showupch/AION-EMS-Zeus`
-5. Select category:
-   **Integration**
-6. Add the repository.
-7. Open **AION EMS Zeus** in HACS and install it.
-8. Restart Home Assistant.
-9. Go to:
-   **Settings → Devices & services → Add Integration**
-10. Search for:
-   **AION EMS Zeus**
+If Zeus does not appear in Marketplace, open its menu and choose **Custom repositories**.
+
+- Repository: `https://github.com/showupch/AION-EMS-Zeus`
+- Category: **Integration**
+
+Add the repository, then search for AION EMS Zeus again and follow the installation steps above.
+
+## Updating Zeus
+
+Back up Home Assistant, open **Marketplace**, update AION EMS Zeus to the latest stable release, restart Home Assistant and verify your existing configuration.
+
+See the [latest stable release](https://github.com/showupch/AION-EMS-Zeus/releases/latest) for packages and release notes.
 
 ## Frontend
 
-The HACS-managed integration contains its required frontend module inside:
+The integration includes its frontend module inside:
 
 `custom_components/aion_ems_zeus/frontend/`
 
-Zeus serves that bundled frontend through its Home Assistant integration endpoint.
-The root `www/aion_ems_zeus` copy remains in the repository for backward-compatible
-manual release installation, but HACS does not depend on it.
+Zeus serves the bundled frontend through its Home Assistant integration endpoint. The root `www/aion_ems_zeus/` mirror is retained for compatible manual installations.
 
-## Validation
+## Repository validation
 
-The repository now contains:
+The technical files required by the Marketplace provider and release validation remain in the repository:
 
 - `hacs.json`
-- `.github/workflows/validate.yml`
-- `.github/workflows/hassfest.yml`
+- `.github/workflows/validate.yaml`
+- `.github/workflows/hassfest.yaml`
 - `brand/icon.png`
-- HACS-required manifest metadata:
-  - domain
-  - documentation
-  - issue_tracker
-  - codeowners
-  - name
-  - version
+- `custom_components/aion_ems_zeus/manifest.json`
 
-## Stable release status
-
-Zeus v14.8.0 is a stable GitHub/HACS release. Existing HACS installations can
-receive stable updates through the repository release channel.
-
-## Important
-
-The GitHub `main` branch must contain this HACS metadata and the matching Zeus
-integration source. A release asset alone is not enough to make the repository
-HACS-ready.
+For release installation, use the uploaded `aion_ems_zeus.zip` asset, not GitHub's automatically generated source archives.

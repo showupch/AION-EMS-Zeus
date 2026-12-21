@@ -669,12 +669,12 @@ For current development milestones and release information, see [GitHub Releases
 
 ### Home Assistant Marketplace (recommended)
 
-**AION EMS Zeus is available through the HACS catalog in Home Assistant's Marketplace.**
+**AION EMS Zeus is available in the Home Assistant Marketplace.**
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?repository=AION-EMS-Zeus&category=Integration&owner=showupch)
+[Open AION EMS Zeus in Marketplace](https://my.home-assistant.io/redirect/hacs_repository/?repository=AION-EMS-Zeus&category=Integration&owner=showupch)
 
-1. Install **HACS** in Home Assistant if you have not already.
-2. Open **Marketplace** (provided by HACS) and search for **AION EMS Zeus**.
+1. Make sure **Marketplace** is installed and available in your Home Assistant instance.
+2. Open **Marketplace** and search for **AION EMS Zeus**.
 3. Install the integration.
 4. Restart Home Assistant.
 5. Go to **Settings → Devices & services → Add integration**.
@@ -687,7 +687,7 @@ https://github.com/showupch/AION-EMS-Zeus
 
 Then search for Zeus again.
 
-See [HACS setup notes](HACS_SETUP.md) for additional installation details.
+See the [Marketplace setup guide](HACS_SETUP.md) for additional installation details.
 
 ### Updating an existing installation
 
@@ -719,7 +719,7 @@ Restart Home Assistant and add **AION EMS Zeus** under **Settings → Devices & 
 **Important:**
 
 - Use the uploaded release ZIP.
-- GitHub's automatically generated source code archives are not the HACS installation asset.
+- GitHub's automatically generated source code archives are not the Marketplace installation asset.
 - Avoid mixing files from different releases.
 - Preserve existing configuration and learning stores.
 - Experimental builds should only be installed when explicitly made available for testing.
