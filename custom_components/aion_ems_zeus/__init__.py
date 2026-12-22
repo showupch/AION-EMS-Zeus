@@ -1639,7 +1639,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title="AION EMS Zeus",
         sidebar_icon="mdi:lightning-bolt",
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=gas-tariff-persistence",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=day-live-separated-flow",
         config={"version": version, "domain": DOMAIN},
         require_admin=False,
     )
@@ -1650,7 +1650,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-dashboard",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=gas-tariff-persistence",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=day-live-separated-flow",
         config={"version": version, "domain": DOMAIN, "forecast_lab": True},
         require_admin=True,
     )
@@ -1663,7 +1663,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-command-center",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=gas-tariff-persistence",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=day-live-separated-flow",
         config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
         require_admin=False,
     )
@@ -1676,7 +1676,7 @@ async def _async_register_frontend(hass: HomeAssistant, version: str) -> None:
         webcomponent_name="aion-ems-zeus-kiosk3",
         sidebar_title=None,
         sidebar_icon=None,
-        module_url=f"{_FRONTEND_URL}?v={version}&rev=gas-tariff-persistence",
+        module_url=f"{_FRONTEND_URL}?v={version}&rev=day-live-separated-flow",
         config={"version": version, "domain": DOMAIN, "dedicated_kiosk": True},
         require_admin=False,
     )
