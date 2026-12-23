@@ -1,5 +1,5 @@
 /** Optional standalone controls for one experimental Zeus graph. */
-import './graphs.js?v=16.1.5';
+import './graphs.js?rev=ui-visibility-01';
 import {state,loadGraphData,graphRequestKey,energyInput,financeInput,heatInput,heatGraphs,forecastInput} from './data.js?v=16.1.5';
 
 export const graphComponents=Object.freeze({

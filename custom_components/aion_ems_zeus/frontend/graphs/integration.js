@@ -1,4 +1,4 @@
-import {mountZeusGraph} from './standalone.js?v=16.1.5';
+import {mountZeusGraph} from './standalone.js?rev=ui-visibility-01';
 
 const groups={energy:['G01'],forecast:['G08'],finance:['G02'],heat:['G03','G04','G05','G06']};
 

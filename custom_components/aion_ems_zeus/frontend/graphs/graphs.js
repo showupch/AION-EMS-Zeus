@@ -26,7 +26,8 @@ function series(rows, name, field, color, type='line', extra={}) {
     data:rows.map(row=>observed(row[field])), ...extra };
 }
 function cartesian(rows, seriesList, unit, options={}) {
-  if (!seriesList.some(item=>item.data.some(value=>value!==null))) return null;
+  const visible=seriesList.filter(item=>item.data.some(value=>value!==null));
+  if (!visible.length) return null;
   return {
     legend:{ top:0, type:'scroll', textStyle:{color:'#cedbef'} },
     grid:{ top:45, bottom:67, left:15, right:16, containLabel:true },
@@ -38,7 +39,7 @@ function cartesian(rows, seriesList, unit, options={}) {
     dataZoom:rows.length>1?['inside','slider'].map(type=>({type,bottom:12,height:17,
       filterMode:'filter',start:rows.length>500?100*(1-500/rows.length):0,
       textStyle:{color:colors.muted}})):[],
-    series:seriesList,
+    series:visible,
     ...options,
   };
 }
@@ -72,7 +73,7 @@ function finance(rows,{currency='CHF',zone='UTC',period}={}) {
     ['Covered grid expenditure','expenditure',colors.house],['Grid-only energy cost','gridOnly',colors.muted],
     ['Covered gross solar','solar',colors.solar],['Covered gross battery','battery',colors.battery]];
   const option=cartesian(rows,items.map(([name,key,color])=>series(rows,name,key,color,'bar')),currency);
-  const keys=items.map(item=>item[1]);
+  const keys=option?.series.map(series=>items.find(([name])=>name===series.name)?.[1])??[];
   if(period==='today')return localHourAxis(option,rows,zone,currency,keys);
   if(option)option.tooltip.formatter=points=>{
     if(!points.length)return '';
@@ -98,7 +99,8 @@ function power(rows,{unit='W',metrics=[['Electrical power','power',colors.grid],
     const label=fullDate.format(new Date(rows[0].value[0]));
     return [safeText(label),...rows.map(item=>`${safeText(item.seriesName)}: ${safeText(format(unit,item.value[1]))}`)].join('<br>');
   }};
-  option.series=metrics.map(([name,key,color])=>({name,color,type:'line',showSymbol:(events[key]?.length??0)<2,
+  const visible=new Set(option.series.map(series=>series.name));
+  option.series=metrics.filter(([name])=>visible.has(name)).map(([name,key,color])=>({name,color,type:'line',showSymbol:(events[key]?.length??0)<2,
     connectNulls:false,data:(events[key]??[]).map(row=>[row.at,observed(row.value)])}));
   return option;
 }
@@ -128,7 +130,7 @@ export class ZeusGraph extends HTMLElement {
         :host(:fullscreen) .chart{height:calc(100dvh - 112px)!important;width:100%!important}
         header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 0 10px}
         h3{margin:0;font:600 1rem system-ui}button{background:#172943;color:#eaf5ff;border:1px solid #3c5677;border-radius:8px;padding:7px 10px;cursor:pointer}
-        .chart{position:relative;min-width:0}.empty{display:grid;place-items:center;min-height:140px;color:#a5b8ce;font:1rem system-ui}
+        .chart{position:relative;min-width:0}.empty{display:grid;place-items:center;min-height:26px;color:#a5b8ce;font:1rem system-ui}
         [hidden]{display:none}
       </style><header><h3></h3><button type="button">Full screen</button></header>
       <div class="chart" role="img"></div><div class="empty" hidden>No qualified data in this view</div>`;
